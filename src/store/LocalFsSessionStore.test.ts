@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { LocalFsSessionStore } from './LocalFsSessionStore'
-import { MockDirectoryHandle } from '../test/mockFs'
+import { MockDirectoryHandle, MockFileHandle } from '../test/mockFs'
 
 function makeSessionDir(): MockDirectoryHandle {
   const root = new MockDirectoryHandle('Sessions')
@@ -99,6 +99,189 @@ describe('LocalFsSessionStore edits round-trip', () => {
 
     const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
     expect(edits).toEqual({ exposure: 0, contrast: 0 })
+  })
+})
+
+describe('S2: reorderPhotos', () => {
+  it('persists a new order across reload (re-reading via getSession)', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    await store.getSession(SESSION_NAME) // seeds sidecar with sorted order
+    await store.reorderPhotos(SESSION_NAME, ['IMG_003.jpg', 'IMG_001.jpg', 'IMG_002.jpg'])
+
+    // Simulate reload: fresh store instance reading the same backing tree.
+    const reloadedStore = makeStore(root)
+    const detail = await reloadedStore.getSession(SESSION_NAME)
+
+    expect(detail.photoOrder).toEqual(['IMG_003.jpg', 'IMG_001.jpg', 'IMG_002.jpg'])
+  })
+
+  it('rejects an order that is not a permutation of the current active photoOrder', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    await expect(
+      store.reorderPhotos(SESSION_NAME, ['IMG_001.jpg', 'IMG_002.jpg']),
+    ).rejects.toThrow()
+  })
+
+  it('keeps trashed photos out of the reorderable set and preserves them internally', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+    await store.deletePhoto(SESSION_NAME, 'IMG_002.jpg')
+
+    await store.reorderPhotos(SESSION_NAME, ['IMG_003.jpg', 'IMG_001.jpg'])
+
+    const detail = await store.getSession(SESSION_NAME)
+    expect(detail.photoOrder).toEqual(['IMG_003.jpg', 'IMG_001.jpg'])
+    expect(detail.trashedPhotoOrder).toEqual(['IMG_002.jpg'])
+  })
+})
+
+describe('S2: delete / restore round-trip', () => {
+  it('deletePhoto moves a photo to the trash view without touching the file on disk', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    await store.deletePhoto(SESSION_NAME, 'IMG_002.jpg')
+    const afterDelete = await store.getSession(SESSION_NAME)
+
+    expect(afterDelete.photoOrder).toEqual(['IMG_001.jpg', 'IMG_003.jpg'])
+    expect(afterDelete.trashedPhotoOrder).toEqual(['IMG_002.jpg'])
+
+    // File itself must still exist untouched (soft-delete only).
+    const sessionDir = await root.getDirectoryHandle(SESSION_NAME)
+    const editsDir = await sessionDir.getDirectoryHandle('Edits')
+    await expect(editsDir.getFileHandle('IMG_002.jpg')).resolves.toBeDefined()
+  })
+
+  it('restorePhoto reverses a soft-delete, round-tripping back to the active view', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    await store.deletePhoto(SESSION_NAME, 'IMG_002.jpg')
+    await store.restorePhoto(SESSION_NAME, 'IMG_002.jpg')
+
+    const detail = await store.getSession(SESSION_NAME)
+    expect(detail.photoOrder).toEqual(['IMG_001.jpg', 'IMG_002.jpg', 'IMG_003.jpg'])
+    expect(detail.trashedPhotoOrder).toEqual([])
+  })
+
+  it('emptyTrash permanently removes soft-deleted files from disk and the sidecar', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+    await store.deletePhoto(SESSION_NAME, 'IMG_002.jpg')
+
+    await store.emptyTrash(SESSION_NAME)
+
+    const detail = await store.getSession(SESSION_NAME)
+    expect(detail.photoOrder).toEqual(['IMG_001.jpg', 'IMG_003.jpg'])
+    expect(detail.trashedPhotoOrder).toEqual([])
+
+    const sessionDir = await root.getDirectoryHandle(SESSION_NAME)
+    const editsDir = await sessionDir.getDirectoryHandle('Edits')
+    await expect(editsDir.getFileHandle('IMG_002.jpg')).rejects.toThrow()
+  })
+})
+
+describe('S2: rescan', () => {
+  it('appends a manually-dropped file found on disk but not yet in photoOrder', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME) // seeds sidecar with IMG_001-003
+
+    const sessionDir = await root.getDirectoryHandle(SESSION_NAME)
+    const editsDir = await sessionDir.getDirectoryHandle('Edits')
+    editsDir._addFile('IMG_999.jpg') // dropped directly onto disk, bypassing addPhotos
+
+    const result = await store.rescan(SESSION_NAME)
+
+    expect(result.added).toEqual(['IMG_999.jpg'])
+    expect(result.missing).toEqual([])
+
+    const detail = await store.getSession(SESSION_NAME)
+    expect(detail.photoOrder).toEqual(['IMG_001.jpg', 'IMG_002.jpg', 'IMG_003.jpg', 'IMG_999.jpg'])
+  })
+
+  it('flags a manually-removed file as missing without dropping it from the sidecar', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    const sessionDir = await root.getDirectoryHandle(SESSION_NAME)
+    const editsDir = await sessionDir.getDirectoryHandle('Edits')
+    await editsDir.removeEntry('IMG_002.jpg') // removed directly on disk, bypassing the app
+
+    const result = await store.rescan(SESSION_NAME)
+
+    expect(result.added).toEqual([])
+    expect(result.missing).toEqual(['IMG_002.jpg'])
+
+    // Still present in photoOrder — rescan flags, never silently drops.
+    const detail = await store.getSession(SESSION_NAME)
+    expect(detail.photoOrder).toContain('IMG_002.jpg')
+  })
+})
+
+describe('S2: addPhotos', () => {
+  it('copies picked file bytes into Edits\\ and appends to photoOrder', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    const pickedHandle = new MockFileHandle('IMG_010.jpg', 'fake-jpeg-bytes')
+    const originalPicker = (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker
+    ;(window as unknown as { showOpenFilePicker: () => Promise<MockFileHandle[]> }).showOpenFilePicker = async () => [
+      pickedHandle,
+    ]
+
+    try {
+      const added = await store.addPhotos(SESSION_NAME)
+      expect(added).toEqual(['IMG_010.jpg'])
+
+      const detail = await store.getSession(SESSION_NAME)
+      expect(detail.photoOrder).toContain('IMG_010.jpg')
+
+      const sessionDir = await root.getDirectoryHandle(SESSION_NAME)
+      const editsDir = await sessionDir.getDirectoryHandle('Edits')
+      const copiedHandle = await editsDir.getFileHandle('IMG_010.jpg')
+      const text = await copiedHandle._getContentText()
+      expect(text).toBe('fake-jpeg-bytes')
+    } finally {
+      if (originalPicker === undefined) {
+        delete (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker
+      } else {
+        ;(window as unknown as { showOpenFilePicker: unknown }).showOpenFilePicker = originalPicker
+      }
+    }
+  })
+
+  it('returns an empty array when the picker is cancelled', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    const originalPicker = (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker
+    ;(window as unknown as { showOpenFilePicker: () => Promise<MockFileHandle[]> }).showOpenFilePicker = async () => {
+      throw new DOMException('cancelled', 'AbortError')
+    }
+
+    try {
+      const added = await store.addPhotos(SESSION_NAME)
+      expect(added).toEqual([])
+    } finally {
+      if (originalPicker === undefined) {
+        delete (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker
+      } else {
+        ;(window as unknown as { showOpenFilePicker: unknown }).showOpenFilePicker = originalPicker
+      }
+    }
   })
 })
 

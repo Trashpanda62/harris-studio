@@ -1,6 +1,6 @@
-import type { PhotoEdits, SessionDetail, SessionStore, SessionSummary } from './SessionStore'
+import type { PhotoEdits, RescanResult, SessionDetail, SessionStore, SessionSummary } from './SessionStore'
 import { loadRootHandle, saveRootHandle } from './handleDb'
-import { DEFAULT_EDITS, makeDefaultSessionJson, reconcilePhotoOrder, type SessionJson } from './sessionJson'
+import { DEFAULT_EDITS, diffRescan, makeDefaultSessionJson, reconcilePhotoOrder, type SessionJson } from './sessionJson'
 
 const EDITS_SUBFOLDER = 'Edits'
 const COCKPIT_DIR = '.cockpit'
@@ -180,7 +180,10 @@ export class LocalFsSessionStore implements SessionStore {
       }
     }
 
-    return { name: json.sessionId, photoOrder: json.photoOrder }
+    const trashedPhotoOrder = json.photoOrder.filter((f) => json!.photos[f]?.deleted)
+    const activePhotoOrder = json.photoOrder.filter((f) => !json!.photos[f]?.deleted)
+
+    return { name: json.sessionId, photoOrder: activePhotoOrder, trashedPhotoOrder }
   }
 
   async getPhotoBlobUrl(sessionName: string, filename: string): Promise<string> {
@@ -217,9 +220,161 @@ export class LocalFsSessionStore implements SessionStore {
       ...json,
       photos: {
         ...json.photos,
-        [filename]: { edits: { ...edits } },
+        [filename]: { ...json.photos[filename], edits: { ...edits } },
       },
     }
     await this.writeSessionJson(sessionDir, json)
+  }
+
+  /** Shared read helper: reads the sidecar, falling back to a freshly
+   * synthesized default (from the current on-disk filenames) if absent. */
+  private async readOrInitSessionJson(sessionDir: FileSystemDirectoryHandle): Promise<SessionJson> {
+    const existing = await this.readSessionJson(sessionDir)
+    if (existing) return existing
+    const editsDir = await sessionDir.getDirectoryHandle(EDITS_SUBFOLDER)
+    const filesOnDisk: string[] = []
+    for await (const [entryName, entryHandle] of editsDir.entries()) {
+      if (entryHandle.kind === 'file' && isImageFile(entryName)) {
+        filesOnDisk.push(entryName)
+      }
+    }
+    filesOnDisk.sort()
+    return makeDefaultSessionJson(sessionDir.name, filesOnDisk)
+  }
+
+  async reorderPhotos(sessionName: string, newOrder: string[]): Promise<void> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const json = await this.readOrInitSessionJson(sessionDir)
+
+    const trashed = json.photoOrder.filter((f) => json.photos[f]?.deleted)
+    const currentActive = json.photoOrder.filter((f) => !json.photos[f]?.deleted)
+
+    const currentSet = new Set(currentActive)
+    const newSet = new Set(newOrder)
+    const isValidPermutation =
+      newOrder.length === currentActive.length &&
+      currentActive.length === newSet.size &&
+      [...currentSet].every((f) => newSet.has(f))
+    if (!isValidPermutation) {
+      throw new Error('reorderPhotos: newOrder must be a permutation of the current active photoOrder')
+    }
+
+    const updated: SessionJson = { ...json, photoOrder: [...newOrder, ...trashed] }
+    await this.writeSessionJson(sessionDir, updated)
+  }
+
+  async addPhotos(sessionName: string): Promise<string[]> {
+    if (!('showOpenFilePicker' in window)) return []
+    let picked: FileSystemFileHandle[]
+    try {
+      picked = await window.showOpenFilePicker({
+        multiple: true,
+        types: [{ description: 'Images', accept: { 'image/jpeg': ['.jpg', '.jpeg'] } }],
+      })
+    } catch {
+      // User cancelled the picker.
+      return []
+    }
+    if (picked.length === 0) return []
+
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const editsDir = await sessionDir.getDirectoryHandle(EDITS_SUBFOLDER, { create: true })
+
+    const added: string[] = []
+    for (const fileHandle of picked) {
+      const file = await fileHandle.getFile()
+      if (!isImageFile(file.name)) continue
+      const destHandle = await editsDir.getFileHandle(file.name, { create: true })
+      const writable = await destHandle.createWritable()
+      await writable.write(await file.arrayBuffer())
+      await writable.close()
+      added.push(file.name)
+    }
+    if (added.length === 0) return []
+
+    const json = await this.readOrInitSessionJson(sessionDir)
+    const known = new Set(json.photoOrder)
+    const newEntries = added.filter((f) => !known.has(f)).sort()
+    const updated: SessionJson = { ...json, photoOrder: [...json.photoOrder, ...newEntries] }
+    await this.writeSessionJson(sessionDir, updated)
+    return newEntries
+  }
+
+  async deletePhoto(sessionName: string, filename: string): Promise<void> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const json = await this.readOrInitSessionJson(sessionDir)
+    const existingEntry = json.photos[filename] ?? { edits: { ...DEFAULT_EDITS } }
+    const updated: SessionJson = {
+      ...json,
+      photos: {
+        ...json.photos,
+        [filename]: { ...existingEntry, deleted: true },
+      },
+    }
+    await this.writeSessionJson(sessionDir, updated)
+  }
+
+  async restorePhoto(sessionName: string, filename: string): Promise<void> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const json = await this.readOrInitSessionJson(sessionDir)
+    const existingEntry = json.photos[filename]
+    if (!existingEntry) return
+    const updated: SessionJson = {
+      ...json,
+      photos: {
+        ...json.photos,
+        [filename]: { ...existingEntry, deleted: false },
+      },
+    }
+    await this.writeSessionJson(sessionDir, updated)
+  }
+
+  async emptyTrash(sessionName: string): Promise<void> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const editsDir = await sessionDir.getDirectoryHandle(EDITS_SUBFOLDER)
+    const json = await this.readOrInitSessionJson(sessionDir)
+
+    const trashedFilenames = json.photoOrder.filter((f) => json.photos[f]?.deleted)
+    for (const filename of trashedFilenames) {
+      try {
+        await editsDir.removeEntry(filename)
+      } catch {
+        // Already gone on disk — still drop it from the sidecar below.
+      }
+    }
+
+    const trashedSet = new Set(trashedFilenames)
+    const remainingPhotos = { ...json.photos }
+    for (const f of trashedFilenames) delete remainingPhotos[f]
+
+    const updated: SessionJson = {
+      ...json,
+      photoOrder: json.photoOrder.filter((f) => !trashedSet.has(f)),
+      photos: remainingPhotos,
+    }
+    await this.writeSessionJson(sessionDir, updated)
+  }
+
+  async rescan(sessionName: string): Promise<RescanResult> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const editsDir = await sessionDir.getDirectoryHandle(EDITS_SUBFOLDER)
+
+    const filesOnDisk: string[] = []
+    for await (const [entryName, entryHandle] of editsDir.entries()) {
+      if (entryHandle.kind === 'file' && isImageFile(entryName)) {
+        filesOnDisk.push(entryName)
+      }
+    }
+    filesOnDisk.sort()
+
+    const json = await this.readOrInitSessionJson(sessionDir)
+    const { added, missing } = diffRescan(json.photoOrder, filesOnDisk)
+
+    if (added.length > 0) {
+      const updated: SessionJson = { ...json, photoOrder: [...json.photoOrder, ...added] }
+      await this.writeSessionJson(sessionDir, updated)
+    }
+
+    return { added, missing }
   }
 }

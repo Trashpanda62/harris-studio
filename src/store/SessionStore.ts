@@ -5,9 +5,9 @@
 // implementation of this interface (S1: LocalFsSessionStore; a future hosted
 // multi-tenant version swaps the implementation, not the callers).
 //
-// S1 scope: only the methods below are implemented. Later slices (S2-S11)
-// add reorderPhotos, addPhotos, deletePhoto/restorePhoto, emptyTrash,
-// movePhoto/copyPhoto, exportPhoto/exportSession, listPresets/savePreset,
+// S1 scope: connect/list/get/edit. S2 (this file, current) adds reorder,
+// add-photos, soft-delete/restore/emptyTrash, rescan. Later slices (S3+)
+// add movePhoto/copyPhoto, exportPhoto/exportSession, listPresets/savePreset,
 // etc. Do not build those yet — this file just shapes the seam so it's
 // obviously extensible without a breaking change later.
 
@@ -21,6 +21,17 @@ export interface SessionSummary {
 export interface SessionDetail {
   name: string
   photoOrder: string[]
+  /** Soft-deleted photos, in the same relative order they held in
+   * photoOrder before deletion (S2 trash view). */
+  trashedPhotoOrder: string[]
+}
+
+export interface RescanResult {
+  /** Filenames found on disk that weren't yet in photoOrder — appended. */
+  added: string[]
+  /** Filenames still in photoOrder/sidecar but no longer found on disk —
+   * flagged, not removed (S2 never auto-drops sidecar history). */
+  missing: string[]
 }
 
 export interface PhotoEdits {
@@ -54,4 +65,31 @@ export interface SessionStore {
    * Callers should debounce rapid-fire calls (e.g. slider drags) themselves,
    * though an implementation may also debounce internally. */
   saveEdits(sessionName: string, filename: string, edits: PhotoEdits): Promise<void>
+
+  /** Persist a new photo display order (drag-reorder). Only reorders —
+   * never adds/removes entries. Throws if newOrder isn't a permutation of
+   * the current non-trashed photoOrder. */
+  reorderPhotos(sessionName: string, newOrder: string[]): Promise<void>
+
+  /** Show the multi-file picker (user gesture), copy each selected file's
+   * bytes into the session's Edits\ folder, and append the new filenames to
+   * photoOrder. Returns the filenames actually added (empty if cancelled). */
+  addPhotos(sessionName: string): Promise<string[]>
+
+  /** Soft-delete: flags photos[filename].deleted = true. File on disk is
+   * untouched. Moves the entry out of the active view into the trash view. */
+  deletePhoto(sessionName: string, filename: string): Promise<void>
+
+  /** Reverse of deletePhoto — clears the deleted flag. */
+  restorePhoto(sessionName: string, filename: string): Promise<void>
+
+  /** Permanently removes every soft-deleted photo: real removeEntry() on
+   * each file plus dropping it from the sidecar. Irreversible — callers must
+   * confirm with the user before calling this. */
+  emptyTrash(sessionName: string): Promise<void>
+
+  /** Diff the Edits\ directory listing against the sidecar's photoOrder:
+   * append any on-disk files not yet known (persisted), and report (without
+   * removing) any known files no longer found on disk. */
+  rescan(sessionName: string): Promise<RescanResult>
 }

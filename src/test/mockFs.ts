@@ -4,13 +4,15 @@
 
 type Entry = MockFileHandle | MockDirectoryHandle
 
+type FileContent = string | ArrayBuffer
+
 export class MockFileHandle {
   kind = 'file' as const
   name: string
-  private content: string
+  private content: FileContent
   private lastModifiedMs: number
 
-  constructor(name: string, content = '', lastModifiedMs = Date.now()) {
+  constructor(name: string, content: FileContent = '', lastModifiedMs = Date.now()) {
     this.name = name
     this.content = content
     this.lastModifiedMs = lastModifiedMs
@@ -22,12 +24,12 @@ export class MockFileHandle {
   }
 
   async createWritable(): Promise<{
-    write: (data: string) => Promise<void>
+    write: (data: FileContent) => Promise<void>
     close: () => Promise<void>
   }> {
-    let pending = ''
+    let pending: FileContent = ''
     return {
-      write: async (data: string) => {
+      write: async (data: FileContent) => {
         pending = data
       },
       close: async () => {
@@ -37,8 +39,14 @@ export class MockFileHandle {
   }
 
   /** Test helper — not part of the real API. */
-  _getContent(): string {
+  _getContent(): FileContent {
     return this.content
+  }
+
+  /** Test helper — content as text regardless of how it was written. */
+  async _getContentText(): Promise<string> {
+    const file = await this.getFile()
+    return file.text()
   }
 }
 
@@ -94,6 +102,16 @@ export class MockDirectoryHandle {
     }
   }
 
+  async removeEntry(name: string): Promise<void> {
+    const existing = this.children.get(name)
+    if (!existing) {
+      const err = new Error(`Entry not found: ${name}`)
+      err.name = 'NotFoundError'
+      throw err
+    }
+    this.children.delete(name)
+  }
+
   async queryPermission(): Promise<'granted' | 'denied' | 'prompt'> {
     return 'granted'
   }
@@ -101,4 +119,11 @@ export class MockDirectoryHandle {
   async requestPermission(): Promise<'granted' | 'denied' | 'prompt'> {
     return 'granted'
   }
+}
+
+/** Test helper: builds a MockFileHandle exposing an arrayBuffer-capable
+ * getFile(), suitable for simulating a showOpenFilePicker() result (used by
+ * addPhotos tests). */
+export function makeMockPickedFile(name: string, content = 'binary-data'): MockFileHandle {
+  return new MockFileHandle(name, content)
 }
