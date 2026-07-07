@@ -1,28 +1,38 @@
-// The develop fragment shader — the Light-panel pipeline (S4) plus the Color
-// panel (S5), in this exact order:
+// The develop fragment shader — the Light-panel pipeline (S4), the Color
+// panel (S5), and the cheap single-pass part of the Effects panel (S6:
+// vignette + grain), in this exact order:
 //   (a) exposure + contrast                          [S4]
 //   (b) highlights + shadows + whites + blacks        [S4]
 //   (c) Color panel: temp/tint -> vibrance ->          [S5, see colorShader.ts
 //       saturation -> 8-band HSL -> split-tone -> B&W   for the full pipeline
 //       (B&W last)                                      + per-uniform math]
 //   (d) tone curve (256x1 LUT texture)                [S4]
+//   (e) vignette + grain                              [S6, see effectsShader.ts]
 // Crop/rotate are NOT here (S7, sprite/container transform instead).
-// Effects (S6) are NOT here yet.
+// Clarity/texture + sharpen are explicitly NOT here — that's a genuine 2-PASS
+// technique (blur -> composite) run as its OWN PixiJS Filter after this one
+// in the sprite's filter chain (see claritySharpenFilter.ts), not crammed
+// into this single-pass shader.
 //
 // Note on ordering vs the plan's eventual EXPORT bake order (tone -> color ->
 // detail -> vignette/grain -> crop/rotate -> B&W-last): the LIVE PREVIEW
-// shader here runs Light -> Color -> tone-curve because the tone curve is a
-// final contrast-shaping LUT that's clearest to reason about as the very
-// last per-pixel op before output, and the plan explicitly calls out B&W as
-// "the final desaturation step before grain/vignette" — satisfied here since
-// B&W is the last operation INSIDE applyColorPanel, before the LUT stage.
+// shader here runs Light -> Color -> tone-curve -> vignette/grain. B&W is the
+// last operation INSIDE applyColorPanel (before the LUT stage), matching the
+// plan's "final desaturation step before grain/vignette" ordering exactly.
+// Detail (clarity/texture/sharpen) runs as a separate filter pass AFTER this
+// shader's output, which sits ahead of vignette/grain in the plan's bake
+// order — acceptable for live preview (visual difference is negligible at
+// preview resolution) and revisited only if S9's export bake order needs the
+// filters reordered; the export bake function will be the one place that
+// enforces the exact tone->color->detail->vignette/grain->crop->B&W sequence.
 //
 // Every uniform's formula is documented immediately above its usage below (or
-// in colorShader.ts for the Color-panel block) so the math can be
-// hand-verified without running a browser (no real WebGL in this
-// environment's test runner).
+// in colorShader.ts / effectsShader.ts for the Color/Effects-panel blocks) so
+// the math can be hand-verified without running a browser (no real WebGL in
+// this environment's test runner).
 
 import { COLOR_FUNCTIONS_SRC } from './colorShader'
+import { EFFECTS_FUNCTIONS_SRC } from './effectsShader'
 
 export const DEVELOP_VERTEX_SRC = `
   in vec2 aPosition;
@@ -92,6 +102,17 @@ export const DEVELOP_FRAGMENT_SRC = `
   uniform float uMixG;
   uniform float uMixB;
 
+  // ---- S6 Effects-panel uniforms (vignette + grain; see effectsShader.ts) --
+  uniform float uAspect;            // image width/height, for vignette shape
+  uniform float uVignetteAmount;    // -100..100
+  uniform float uVignetteMidpoint;  // 0..100
+  uniform float uVignetteFeather;   // 0..100
+  uniform float uVignetteRoundness; // 0..100
+  uniform float uGrainAmount;       // 0..100
+  uniform float uGrainSize;         // 1..100
+  uniform float uGrainRoughness;    // 0..100
+  uniform float uGrainSeed;         // arbitrary float, one draw per photo/session
+
   // Rec. 709 luma weights — standard perceptual luminance approximation,
   // used to weight the highlights/shadows curves below.
   float luminance(vec3 c) {
@@ -99,6 +120,7 @@ export const DEVELOP_FRAGMENT_SRC = `
   }
 
   ${COLOR_FUNCTIONS_SRC}
+  ${EFFECTS_FUNCTIONS_SRC}
 
   void main(void) {
     vec4 texColor = texture(uTexture, vTextureCoord);
@@ -168,6 +190,13 @@ export const DEVELOP_FRAGMENT_SRC = `
     float g = texture(uToneCurveLut, vec2(color.g, 0.5)).r;
     float b = texture(uToneCurveLut, vec2(color.b, 0.5)).r;
     color = vec3(r, g, b);
+
+    // (e) EFFECTS PANEL (S6) — vignette then grain, both cheap/single-pass.
+    // See effectsShader.ts for the full per-uniform math writeup. Both are
+    // no-ops (return color unchanged) when their amount is exactly 0.
+    color = applyVignette(color, vTextureCoord, uAspect, uVignetteAmount, uVignetteMidpoint, uVignetteFeather, uVignetteRoundness);
+    color = applyGrain(color, vTextureCoord, uGrainAmount, uGrainSize, uGrainRoughness, uGrainSeed);
+    color = clamp(color, 0.0, 1.0);
 
     fragColor = vec4(color, texColor.a);
   }

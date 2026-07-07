@@ -93,3 +93,35 @@ describe('DEFAULT_EDITS (S5 Color-panel defaults)', () => {
     expect(roundTripped).toEqual(DEFAULT_EDITS)
   })
 })
+
+describe('DEFAULT_EDITS (S6 Effects-panel defaults)', () => {
+  it('has clarity and texture at their identity value (0)', () => {
+    const g = DEFAULT_EDITS.global
+    expect(g.clarity).toBe(0)
+    expect(g.texture).toBe(0)
+  })
+
+  it('has vignette at a no-op amount with sane midtone controls', () => {
+    const v = DEFAULT_EDITS.global.vignette
+    expect(v.amount).toBe(0)
+    expect(v.midpoint).toBeGreaterThan(0)
+    expect(v.feather).toBeGreaterThan(0)
+    expect(v.roundness).toBeGreaterThan(0)
+  })
+
+  it('has grain at a no-op amount with sane midtone controls', () => {
+    const g = DEFAULT_EDITS.global.grain
+    expect(g.amount).toBe(0)
+    expect(g.size).toBeGreaterThan(0)
+    expect(g.roughness).toBeGreaterThan(0)
+  })
+
+  it('has sharpen at a no-op amount', () => {
+    expect(DEFAULT_EDITS.global.sharpen.amount).toBe(0)
+  })
+
+  it('still round-trips through JSON.stringify/parse unchanged including S6 fields', () => {
+    const roundTripped = JSON.parse(JSON.stringify(DEFAULT_EDITS))
+    expect(roundTripped).toEqual(DEFAULT_EDITS)
+  })
+})

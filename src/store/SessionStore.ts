@@ -57,15 +57,66 @@ export interface SplitToneSettings {
   balance: number
 }
 
+/** S6 Effects panel: vignette (radial falloff multiplier). See
+ * src/lib/vignette.ts for the pure falloff math and src/lib/effectsShader.ts
+ * for the GLSL that mirrors it exactly. */
+export interface VignetteSettings {
+  /** -100..100. Negative darkens toward edges (classic vignette), positive
+   * brightens toward edges. */
+  amount: number
+  /** 0..100. Normalized radius (as % of the corner distance) at which
+   * falloff begins — below this radius the multiplier is exactly 1.0. */
+  midpoint: number
+  /** 0..100. How gradually falloff ramps from midpoint to the corner; 0 =
+   * hard edge, 100 = softest/most gradual. */
+  feather: number
+  /** 0..100. 0 = elliptical (follows the image's aspect ratio), 100 =
+   * perfectly circular falloff. */
+  roundness: number
+}
+
+/** S6 Effects panel: procedural hash-noise grain (no texture asset). See
+ * src/lib/noise.ts for the pure hash math and src/lib/effectsShader.ts for
+ * the GLSL that mirrors it exactly. */
+export interface GrainSettings {
+  /** 0..100. Overall grain strength; 0 = no grain (shader no-ops). */
+  amount: number
+  /** 1..100. Larger = coarser/bigger grain clumps (coordinate-space
+   * downscale before hashing). */
+  size: number
+  /** 0..100. Blends between a soft/low-contrast grain (low) and a
+   * harsh/high-contrast film-like grain (high). */
+  roughness: number
+}
+
+/** S6 Effects panel: sharpen (fine unsharp-mask). See
+ * src/lib/claritySharpenFilter.ts for the 2-pass blur+composite technique. */
+export interface SharpenSettings {
+  /** 0..100. Overall sharpen strength; 0 = no sharpening (filter skips this
+   * tier entirely). */
+  amount: number
+  /** 0..100. Maps to the blur pass's kernel size — larger radius affects a
+   * wider neighborhood per pixel (see sharpenBlurStrength in
+   * claritySharpenFilter.ts). */
+  radius: number
+  /** 0..100. Reshapes how much subtle (vs strong-edge) detail participates;
+   * 0 = only strong edges sharpen, 100 = even faint texture sharpens. */
+  detail: number
+}
+
 /**
  * Global develop-panel edit state for one photo. S4 introduced the `global`
  * nesting (matching the plan's `global.exposure...toneCurve` schema
  * language) and implemented the Light-panel controls in a GLSL shader (see
- * src/lib/pixiRenderer.ts). S5 (this slice) implements the Color panel for
- * real (see src/lib/colorShader.ts) — temp/tint/vibrance/saturation/8-band
- * HSL/split-tone/B&W are now real fields with shader logic, not
- * reserved-but-unused placeholders. Reserved keys for S6/S7 remain
- * type-only until their slice.
+ * src/lib/pixiRenderer.ts). S5 implemented the Color panel for real (see
+ * src/lib/colorShader.ts) — temp/tint/vibrance/saturation/8-band HSL/
+ * split-tone/B&W are real fields with shader logic. S6 (this slice)
+ * implements the Effects panel for real: vignette + grain are cheap
+ * single-pass shader additions (see src/lib/effectsShader.ts), while
+ * clarity/texture/sharpen are a genuine 2-pass blur+composite filter (see
+ * src/lib/claritySharpenFilter.ts), kept as its own filter-chain step rather
+ * than folded into this single-pass shader. Reserved keys for S7 remain
+ * type-only until that slice.
  */
 export interface GlobalEdits {
   // --- S4: Light panel ---
@@ -108,12 +159,24 @@ export interface GlobalEdits {
    * an even 1/3 split, so the default B&W look matches perceptual luminance. */
   bwMix: { r: number; g: number; b: number }
 
-  // --- Reserved for S6 (Effects panel) — TYPE ONLY, no shader logic yet ---
-  clarity?: number
-  texture?: number
-  sharpen?: number
-  vignette?: number
-  grain?: number
+  // --- S6: Effects panel (implemented this slice) ---
+  /** -100..100. Broad-radius local-contrast push via the 2-pass
+   * blur+composite unsharp-mask technique — see claritySharpenFilter.ts.
+   * Negative softens local contrast, positive punches it up. */
+  clarity: number
+  /** -100..100. Medium-radius local-contrast push, same technique as
+   * clarity but a finer blur radius (skin/fabric-scale detail). */
+  texture: number
+  /** Radial vignette (amount/midpoint/feather/roundness) — cheap
+   * single-pass shader addition, see effectsShader.ts. */
+  vignette: VignetteSettings
+  /** Procedural hash-noise grain (amount/size/roughness), no texture asset
+   * — cheap single-pass shader addition, see effectsShader.ts. */
+  grain: GrainSettings
+  /** Fine unsharp-mask sharpening (amount/radius/detail) — the smallest
+   * blur-radius tier of the 2-pass clarity/texture/sharpen filter, see
+   * claritySharpenFilter.ts. */
+  sharpen: SharpenSettings
 
   // --- Reserved for S7 (Geometry) — TYPE ONLY, no shader logic yet ---
   rotate?: number

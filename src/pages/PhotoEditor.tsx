@@ -9,12 +9,16 @@ import type { CurvePoint } from '../lib/toneCurve'
 import { DEFAULT_EDITS } from '../store/sessionJson'
 import type { HslBandName } from '../lib/hslBands'
 import { ColorPanel } from '../components/ColorPanel'
+import { EffectsPanel } from '../components/EffectsPanel'
 
 // S4: real shader-based Light panel (PixiJS + custom GLSL develop shader —
 // see src/lib/pixiRenderer.ts + src/lib/developShader.ts for the pipeline).
 // Replaces S1's placeholder Canvas2D brightness()/contrast() renderer.
 // S5 adds the Color panel (ColorPanel component) — same renderer, extended
-// shader (see colorShader.ts).
+// shader (see colorShader.ts). S6 adds the Effects panel (EffectsPanel
+// component) — vignette/grain spliced into the same develop shader (see
+// effectsShader.ts), clarity/texture/sharpen via a separate 2-pass filter
+// (see claritySharpenFilter.ts).
 
 // Reuse the one canonical identity edit-state (sessionJson.ts) instead of
 // duplicating field-by-field defaults here.
@@ -145,6 +149,13 @@ export function PhotoEditor() {
     applyEdits({ ...edits, hsl: { ...edits.hsl, [band]: adjustment } })
   }
 
+  // S6 Effects panel: same single "patch" applier pattern as
+  // handleColorChange — EffectsPanel doesn't need to know about the
+  // renderer/debounce plumbing.
+  const handleEffectsChange = (patch: Partial<GlobalEdits>) => {
+    applyEdits({ ...edits, ...patch })
+  }
+
   return (
     <div style={{ padding: 24 }}>
       <p>
@@ -191,6 +202,9 @@ export function PhotoEditor() {
           </div>
           <div style={{ marginTop: 24 }}>
             <ColorPanel edits={edits} onChange={handleColorChange} onHslBandChange={handleHslBandChange} />
+          </div>
+          <div style={{ marginTop: 24 }}>
+            <EffectsPanel edits={edits} onChange={handleEffectsChange} />
           </div>
         </div>
       </div>

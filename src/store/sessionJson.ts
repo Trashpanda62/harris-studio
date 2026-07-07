@@ -7,6 +7,8 @@
 
 import type { PhotoEdits } from './SessionStore'
 import { defaultHslBands } from '../lib/hslBands'
+import { defaultVignette } from '../lib/vignette'
+import { defaultGrain } from '../lib/noise'
 
 export interface PhotoEntry {
   /** Mirrors SessionStore's PhotoEdits shape 1:1 — see src/store/SessionStore.ts
@@ -60,7 +62,11 @@ export function diffRescan(
 
 /** Identity edit-state: every Light-panel slider at 0, tone curve = the
  * straight (0,0)->(255,255) line (no-op LUT), every Color-panel control at
- * its no-op default (S5). */
+ * its no-op default (S5), every Effects-panel control at its no-op default
+ * (S6: vignette.amount=0, grain.amount=0, clarity/texture/sharpen.amount=0 —
+ * midpoint/feather/roundness/size/roughness/radius/detail defaults only
+ * matter once their paired amount is nonzero, but are seeded at sensible
+ * Lightroom-like midpoints rather than 0 so first-touch behavior is sane). */
 export const DEFAULT_EDITS: PhotoEdits = {
   global: {
     exposure: 0,
@@ -81,5 +87,10 @@ export const DEFAULT_EDITS: PhotoEdits = {
     splitTone: { shadowHue: 0, shadowSat: 0, highlightHue: 0, highlightSat: 0, balance: 0 },
     blackAndWhite: false,
     bwMix: { r: 0.3, g: 0.59, b: 0.11 },
+    clarity: 0,
+    texture: 0,
+    vignette: defaultVignette(),
+    grain: defaultGrain(),
+    sharpen: { amount: 0, radius: 50, detail: 50 },
   },
 }

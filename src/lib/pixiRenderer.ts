@@ -1,7 +1,16 @@
-// PixiJS v8 renderer for the Light-panel develop shader. One PIXI.Application
-// (WebGL canvas), one PIXI.Sprite holding the photo texture, one custom
-// PIXI.Filter running the shader in src/lib/developShader.ts. Crop/rotate
-// are intentionally absent (S7). Color/effects passes (S5/S6) are not built.
+// PixiJS v8 renderer for the develop pipeline. One PIXI.Application (WebGL
+// canvas), one PIXI.Sprite holding the photo texture, with TWO filters in
+// its filter chain:
+//   1. one custom PIXI.Filter running the single-pass develop shader
+//      (src/lib/developShader.ts) — Light (S4) + Color (S5) + vignette/grain
+//      (S6, cheap single-pass additions spliced into the same shader, see
+//      effectsShader.ts).
+//   2. ClaritySharpenFilter (src/lib/claritySharpenFilter.ts) — the S6
+//      clarity/texture/sharpen 2-PASS blur+composite technique, kept as its
+//      own distinct filter-chain step per the plan's explicit flag that it's
+//      architecturally different from the rest of the (single-pass)
+//      pipeline.
+// Crop/rotate are intentionally absent (S7).
 //
 // Live preview renders at a capped display size while dragging (not the full
 // source resolution) — see PREVIEW_MAX_DIMENSION. Full-res bake is an export
@@ -12,6 +21,7 @@ import { BufferImageSource } from 'pixi.js'
 import { DEVELOP_FRAGMENT_SRC, DEVELOP_VERTEX_SRC } from './developShader'
 import { buildToneCurveLut, type CurvePoint } from './toneCurve'
 import { HSL_BAND_CENTER_DEG, HSL_BAND_NAMES } from './hslBands'
+import { ClaritySharpenFilter } from './claritySharpenFilter'
 import type { GlobalEdits } from '../store/SessionStore'
 
 /** Live preview is capped to this on the long edge while editing. Full 2048px
@@ -45,9 +55,18 @@ export interface DevelopUniforms {
   uMixR: number
   uMixG: number
   uMixB: number
+  uAspect: number
+  uVignetteAmount: number
+  uVignetteMidpoint: number
+  uVignetteFeather: number
+  uVignetteRoundness: number
+  uGrainAmount: number
+  uGrainSize: number
+  uGrainRoughness: number
+  uGrainSeed: number
 }
 
-function editsToUniforms(edits: GlobalEdits): DevelopUniforms {
+function editsToUniforms(edits: GlobalEdits, aspect: number, grainSeed: number): DevelopUniforms {
   return {
     uExposure: edits.exposure,
     uContrast: edits.contrast,
@@ -71,6 +90,15 @@ function editsToUniforms(edits: GlobalEdits): DevelopUniforms {
     uMixR: edits.bwMix.r,
     uMixG: edits.bwMix.g,
     uMixB: edits.bwMix.b,
+    uAspect: aspect,
+    uVignetteAmount: edits.vignette.amount,
+    uVignetteMidpoint: edits.vignette.midpoint,
+    uVignetteFeather: edits.vignette.feather,
+    uVignetteRoundness: edits.vignette.roundness,
+    uGrainAmount: edits.grain.amount,
+    uGrainSize: edits.grain.size,
+    uGrainRoughness: edits.grain.roughness,
+    uGrainSeed: grainSeed,
   }
 }
 
@@ -98,7 +126,24 @@ type DevelopUniformGroup = UniformGroup<{
   uMixR: { value: number; type: 'f32' }
   uMixG: { value: number; type: 'f32' }
   uMixB: { value: number; type: 'f32' }
+  uAspect: { value: number; type: 'f32' }
+  uVignetteAmount: { value: number; type: 'f32' }
+  uVignetteMidpoint: { value: number; type: 'f32' }
+  uVignetteFeather: { value: number; type: 'f32' }
+  uVignetteRoundness: { value: number; type: 'f32' }
+  uGrainAmount: { value: number; type: 'f32' }
+  uGrainSize: { value: number; type: 'f32' }
+  uGrainRoughness: { value: number; type: 'f32' }
+  uGrainSeed: { value: number; type: 'f32' }
 }>
+
+/** One fixed pseudo-random seed drawn per DevelopRenderer instance (i.e. per
+ * open photo view) so the grain pattern doesn't re-randomize on every
+ * slider-drag re-render, but still differs photo-to-photo/session-to-session
+ * rather than looking identical on every image. */
+function randomGrainSeed(): number {
+  return Math.random() * 1000
+}
 
 /** Builds a fresh r8unorm 256x1 PIXI.Texture from tone-curve control points. */
 function buildLutTexture(points: CurvePoint[]): Texture {
@@ -124,14 +169,30 @@ export class DevelopRenderer {
   private app: Application
   private sprite: Sprite | null = null
   private filter: Filter
+  private claritySharpenFilter: ClaritySharpenFilter
   private uniformGroup: DevelopUniformGroup
   private lutTexture: Texture
+  /** Aspect ratio (width/height) of the currently-loaded photo — feeds
+   * uAspect for the vignette's elliptical falloff shape. Updated on every
+   * loadPhoto() call, defaults to 1 (square) before any photo is loaded. */
+  private aspect = 1
+  /** Fixed per-instance grain seed — see randomGrainSeed() doc. */
+  private grainSeed: number
 
-  private constructor(app: Application, filter: Filter, uniformGroup: DevelopUniformGroup, lutTexture: Texture) {
+  private constructor(
+    app: Application,
+    filter: Filter,
+    claritySharpenFilter: ClaritySharpenFilter,
+    uniformGroup: DevelopUniformGroup,
+    lutTexture: Texture,
+    grainSeed: number,
+  ) {
     this.app = app
     this.filter = filter
+    this.claritySharpenFilter = claritySharpenFilter
     this.uniformGroup = uniformGroup
     this.lutTexture = lutTexture
+    this.grainSeed = grainSeed
   }
 
   static async create(container: HTMLElement, initialEdits: GlobalEdits): Promise<DevelopRenderer> {
@@ -153,8 +214,9 @@ export class DevelopRenderer {
     })
 
     const lutTexture = buildLutTexture(initialEdits.toneCurve)
+    const grainSeed = randomGrainSeed()
 
-    const initialUniforms = editsToUniforms(initialEdits)
+    const initialUniforms = editsToUniforms(initialEdits, 1, grainSeed)
 
     // Explicit {value,type} shape (f32 for every Light-panel slider, f32[8]
     // arrays for the 8 HSL bands) so the GL program's uniform types are
@@ -183,6 +245,15 @@ export class DevelopRenderer {
       uMixR: { value: initialUniforms.uMixR, type: 'f32' },
       uMixG: { value: initialUniforms.uMixG, type: 'f32' },
       uMixB: { value: initialUniforms.uMixB, type: 'f32' },
+      uAspect: { value: initialUniforms.uAspect, type: 'f32' },
+      uVignetteAmount: { value: initialUniforms.uVignetteAmount, type: 'f32' },
+      uVignetteMidpoint: { value: initialUniforms.uVignetteMidpoint, type: 'f32' },
+      uVignetteFeather: { value: initialUniforms.uVignetteFeather, type: 'f32' },
+      uVignetteRoundness: { value: initialUniforms.uVignetteRoundness, type: 'f32' },
+      uGrainAmount: { value: initialUniforms.uGrainAmount, type: 'f32' },
+      uGrainSize: { value: initialUniforms.uGrainSize, type: 'f32' },
+      uGrainRoughness: { value: initialUniforms.uGrainRoughness, type: 'f32' },
+      uGrainSeed: { value: initialUniforms.uGrainSeed, type: 'f32' },
     })
 
     const filter = new Filter({
@@ -193,7 +264,14 @@ export class DevelopRenderer {
       },
     })
 
-    return new DevelopRenderer(app, filter, uniformGroup, lutTexture)
+    const claritySharpenFilter = new ClaritySharpenFilter()
+    claritySharpenFilter.setEdits({
+      clarity: initialEdits.clarity,
+      texture: initialEdits.texture,
+      sharpen: initialEdits.sharpen,
+    })
+
+    return new DevelopRenderer(app, filter, claritySharpenFilter, uniformGroup, lutTexture, grainSeed)
   }
 
   /** Loads (or replaces) the photo texture and applies the filter/sprite. */
@@ -205,8 +283,14 @@ export class DevelopRenderer {
       this.sprite.destroy()
     }
 
+    this.aspect = texture.height > 0 ? texture.width / texture.height : 1
+    this.uniformGroup.uniforms.uAspect = this.aspect
+
     const sprite = new Sprite(texture)
-    sprite.filters = [this.filter]
+    // Filter chain: develop shader (Light/Color/tone-curve/vignette/grain)
+    // first, then the 2-pass clarity/texture/sharpen filter — see this
+    // file's header comment for why the latter is a separate filter step.
+    sprite.filters = [this.filter, this.claritySharpenFilter]
     this.app.stage.addChild(sprite)
     this.sprite = sprite
 
@@ -227,10 +311,12 @@ export class DevelopRenderer {
   }
 
   /** Cheap per-frame update — call on every slider drag tick. Does NOT touch
-   * the tone-curve LUT (see updateToneCurve). Covers both the Light-panel
-   * (S4) and Color-panel (S5) uniforms. */
+   * the tone-curve LUT (see updateToneCurve). Covers the Light-panel (S4),
+   * Color-panel (S5), and Effects-panel (S6) uniforms — including pushing
+   * clarity/texture/sharpen into the separate ClaritySharpenFilter (which
+   * recomputes its active tier list from these, see setEdits() there). */
   updateEdits(edits: GlobalEdits): void {
-    const u = editsToUniforms(edits)
+    const u = editsToUniforms(edits, this.aspect, this.grainSeed)
     const uniforms = this.uniformGroup.uniforms
     uniforms.uExposure = u.uExposure
     uniforms.uContrast = u.uContrast
@@ -254,6 +340,21 @@ export class DevelopRenderer {
     uniforms.uMixR = u.uMixR
     uniforms.uMixG = u.uMixG
     uniforms.uMixB = u.uMixB
+    uniforms.uAspect = u.uAspect
+    uniforms.uVignetteAmount = u.uVignetteAmount
+    uniforms.uVignetteMidpoint = u.uVignetteMidpoint
+    uniforms.uVignetteFeather = u.uVignetteFeather
+    uniforms.uVignetteRoundness = u.uVignetteRoundness
+    uniforms.uGrainAmount = u.uGrainAmount
+    uniforms.uGrainSize = u.uGrainSize
+    uniforms.uGrainRoughness = u.uGrainRoughness
+    uniforms.uGrainSeed = u.uGrainSeed
+
+    this.claritySharpenFilter.setEdits({
+      clarity: edits.clarity,
+      texture: edits.texture,
+      sharpen: edits.sharpen,
+    })
   }
 
   /** Regenerates and re-uploads the tone-curve LUT texture. Call this ONLY
@@ -272,6 +373,7 @@ export class DevelopRenderer {
       this.sprite = null
     }
     this.lutTexture.destroy(true)
+    this.claritySharpenFilter.destroy()
     this.app.destroy(true, { children: true, texture: true })
   }
 }
