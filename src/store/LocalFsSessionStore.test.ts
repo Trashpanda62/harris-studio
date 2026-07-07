@@ -1,6 +1,27 @@
 import { describe, expect, it, vi } from 'vitest'
 import { LocalFsSessionStore } from './LocalFsSessionStore'
 import { MockDirectoryHandle, MockFileHandle } from '../test/mockFs'
+import type { GlobalEdits, PhotoEdits } from './SessionStore'
+import { DEFAULT_TONE_CURVE } from '../lib/toneCurve'
+
+/** Test helper: builds a full PhotoEdits (S4's nested {global:...} shape)
+ * from just the exposure/contrast values these S1-S3 tests care about,
+ * defaulting every other Light-panel field to identity. Keeps the
+ * pre-existing tests focused on what they're actually asserting. */
+function makeEdits(overrides: Partial<GlobalEdits>): PhotoEdits {
+  return {
+    global: {
+      exposure: 0,
+      contrast: 0,
+      highlights: 0,
+      shadows: 0,
+      whites: 0,
+      blacks: 0,
+      toneCurve: DEFAULT_TONE_CURVE,
+      ...overrides,
+    },
+  }
+}
 
 function makeSessionDir(): MockDirectoryHandle {
   const root = new MockDirectoryHandle('Sessions')
@@ -72,7 +93,7 @@ describe('LocalFsSessionStore.getSession', () => {
       sourceSubfolder: 'Edits',
       photoOrder: ['IMG_001.jpg', 'IMG_002.jpg', 'IMG_003.jpg'],
       photos: {
-        'IMG_001.jpg': { edits: { exposure: 15, contrast: -5 } },
+        'IMG_001.jpg': { edits: makeEdits({ exposure: 15, contrast: -5 }) },
       },
     }
     const fileHandle = await cockpitDir.getFileHandle('session.json', { create: true })
@@ -88,7 +109,7 @@ describe('LocalFsSessionStore.getSession', () => {
 
     // Existing edits were not clobbered.
     const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
-    expect(edits).toEqual({ exposure: 15, contrast: -5 })
+    expect(edits).toEqual(makeEdits({ exposure: 15, contrast: -5 }))
   })
 })
 
@@ -98,18 +119,18 @@ describe('LocalFsSessionStore edits round-trip', () => {
     const store = makeStore(root)
 
     await store.getSession(SESSION_NAME) // creates the sidecar first
-    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', { exposure: 42, contrast: -17 })
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', makeEdits({ exposure: 42, contrast: -17 }))
 
     const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
-    expect(edits).toEqual({ exposure: 42, contrast: -17 })
+    expect(edits).toEqual(makeEdits({ exposure: 42, contrast: -17 }))
   })
 
-  it('getEdits defaults to {exposure:0, contrast:0} when absent', async () => {
+  it('getEdits defaults to identity Light-panel values when absent', async () => {
     const root = makeSessionDir()
     const store = makeStore(root)
 
     const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
-    expect(edits).toEqual({ exposure: 0, contrast: 0 })
+    expect(edits).toEqual(makeEdits({}))
   })
 })
 
@@ -302,7 +323,7 @@ describe('S3: copyPhoto', () => {
     const store = makeStore(root)
 
     await store.getSession(SESSION_NAME)
-    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', { exposure: 33, contrast: -8 })
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', makeEdits({ exposure: 33, contrast: -8 }))
 
     const destFilename = await store.copyPhoto(SESSION_NAME, 'IMG_001.jpg', OTHER_SESSION_NAME)
     expect(destFilename).toBe('IMG_001.jpg')
@@ -311,7 +332,7 @@ describe('S3: copyPhoto', () => {
     const sourceDetail = await store.getSession(SESSION_NAME)
     expect(sourceDetail.photoOrder).toEqual(['IMG_001.jpg', 'IMG_002.jpg', 'IMG_003.jpg'])
     const sourceEdits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
-    expect(sourceEdits).toEqual({ exposure: 33, contrast: -8 })
+    expect(sourceEdits).toEqual(makeEdits({ exposure: 33, contrast: -8 }))
     const sourceSessionDir = await root.getDirectoryHandle(SESSION_NAME)
     const sourceEditsDir = await sourceSessionDir.getDirectoryHandle('Edits')
     await expect(sourceEditsDir.getFileHandle('IMG_001.jpg')).resolves.toBeDefined()
@@ -328,7 +349,7 @@ describe('S3: copyPhoto', () => {
     const destDetail = await store.getSession(OTHER_SESSION_NAME)
     expect(destDetail.photoOrder).toContain('IMG_001.jpg')
     const destEdits = await store.getEdits(OTHER_SESSION_NAME, 'IMG_001.jpg')
-    expect(destEdits).toEqual({ exposure: 33, contrast: -8 })
+    expect(destEdits).toEqual(makeEdits({ exposure: 33, contrast: -8 }))
   })
 
   it('disambiguates the destination filename instead of overwriting an existing file', async () => {
@@ -349,7 +370,7 @@ describe('S3: copyPhoto', () => {
     expect(await (await preExisting.getFile()).text()).toBe('unrelated-existing-photo-bytes')
   })
 
-  it('defaults to {exposure:0, contrast:0} in the destination when the source has no saved edits', async () => {
+  it('defaults to identity Light-panel values in the destination when the source has no saved edits', async () => {
     const root = makeSessionDirWithDestination()
     const store = makeStore(root)
     await store.getSession(SESSION_NAME)
@@ -357,7 +378,7 @@ describe('S3: copyPhoto', () => {
     await store.copyPhoto(SESSION_NAME, 'IMG_002.jpg', OTHER_SESSION_NAME)
 
     const destEdits = await store.getEdits(OTHER_SESSION_NAME, 'IMG_002.jpg')
-    expect(destEdits).toEqual({ exposure: 0, contrast: 0 })
+    expect(destEdits).toEqual(makeEdits({}))
   })
 })
 
@@ -396,14 +417,14 @@ describe('S3: move (copyPhoto + removeMovedPhoto as separate confirmed steps)', 
     const root = makeSessionDirWithDestination()
     const store = makeStore(root)
     await store.getSession(SESSION_NAME)
-    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', { exposure: 10, contrast: 5 })
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', makeEdits({ exposure: 10, contrast: 5 }))
 
     await store.copyPhoto(SESSION_NAME, 'IMG_001.jpg', OTHER_SESSION_NAME)
     await store.removeMovedPhoto(SESSION_NAME, 'IMG_001.jpg')
 
     // Re-adding a file of the same name later should not resurrect stale edits.
     const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
-    expect(edits).toEqual({ exposure: 0, contrast: 0 })
+    expect(edits).toEqual(makeEdits({}))
   })
 })
 
@@ -426,7 +447,7 @@ describe('debounced saves', () => {
       // rapid slider-tick calls collapse to a single underlying write.
       const { debounce } = await import('../lib/debounce')
       const debouncedSave = debounce((exposure: number, contrast: number) => {
-        void store.saveEdits(SESSION_NAME, 'IMG_001.jpg', { exposure, contrast })
+        void store.saveEdits(SESSION_NAME, 'IMG_001.jpg', makeEdits({ exposure, contrast }))
       }, 500)
 
       debouncedSave(1, 0)
@@ -440,7 +461,7 @@ describe('debounced saves', () => {
 
       expect(writeSpy).toHaveBeenCalledTimes(1)
       const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
-      expect(edits).toEqual({ exposure: 4, contrast: 0 })
+      expect(edits).toEqual(makeEdits({ exposure: 4, contrast: 0 }))
     } finally {
       vi.useRealTimers()
     }

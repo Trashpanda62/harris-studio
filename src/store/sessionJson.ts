@@ -1,13 +1,17 @@
 // Shape of <SessionFolder>\.cockpit\session.json — the one JSON sidecar per
 // session. S1 only reads/writes photoOrder and photos[filename].edits;
-// S2 adds photos[filename].deleted (soft-delete flag). Later slices
-// (appliedPresetName, etc.) extend this shape additively.
+// S2 adds photos[filename].deleted (soft-delete flag). S4 extends
+// photos[filename].edits from the flat {exposure,contrast} placeholder to
+// the full `global` Light-panel block (see PhotoEdits in SessionStore.ts).
+// Later slices (appliedPresetName, etc.) extend this shape additively.
+
+import type { PhotoEdits } from './SessionStore'
 
 export interface PhotoEntry {
-  edits: {
-    exposure: number
-    contrast: number
-  }
+  /** Mirrors SessionStore's PhotoEdits shape 1:1 — see src/store/SessionStore.ts
+   * for the full field-by-field doc (Light-panel controls implemented in S4,
+   * later panels' fields reserved as type-only until their slice). */
+  edits: PhotoEdits
   /** Soft-delete flag (S2). File on disk is untouched; only emptyTrash()
    * performs a real removeEntry(). Absent/false = not deleted. */
   deleted?: boolean
@@ -53,4 +57,19 @@ export function diffRescan(
   return { added, missing }
 }
 
-export const DEFAULT_EDITS = { exposure: 0, contrast: 0 }
+/** Identity edit-state: every Light-panel slider at 0, tone curve = the
+ * straight (0,0)->(255,255) line (no-op LUT). */
+export const DEFAULT_EDITS: PhotoEdits = {
+  global: {
+    exposure: 0,
+    contrast: 0,
+    highlights: 0,
+    shadows: 0,
+    whites: 0,
+    blacks: 0,
+    toneCurve: [
+      [0, 0],
+      [255, 255],
+    ],
+  },
+}

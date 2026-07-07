@@ -13,6 +13,8 @@
 // yet — this file just shapes the seam so it's obviously extensible without
 // a breaking change later.
 
+import type { CurvePoint } from '../lib/toneCurve'
+
 export interface SessionSummary {
   name: string
   photoCount: number
@@ -36,9 +38,61 @@ export interface RescanResult {
   missing: string[]
 }
 
-export interface PhotoEdits {
+/**
+ * Global develop-panel edit state for one photo. S4 introduces the `global`
+ * nesting (matching the plan's `global.exposure...toneCurve` schema
+ * language) and implements the Light-panel controls for real, in a GLSL
+ * shader (see src/lib/pixiRenderer.ts). Reserved keys for later slices are
+ * typed now (so the sidecar shape is stable going forward) but have NO
+ * shader implementation yet — do not wire them up before their slice.
+ */
+export interface GlobalEdits {
+  // --- S4: Light panel (implemented in the shader this slice) ---
+  /** -100..100. Multiplicative exposure gain — see pixiRenderer.ts uExposure doc. */
   exposure: number
+  /** -100..100. Contrast pivoted around mid-gray — see uContrast doc. */
   contrast: number
+  /** -100..100. Luminance-weighted highlight recovery/boost — see uHighlights doc. */
+  highlights: number
+  /** -100..100. Luminance-weighted shadow lift/crush — see uShadows doc. */
+  shadows: number
+  /** -100..100. White-point remap — see uWhites doc. */
+  whites: number
+  /** -100..100. Black-point remap — see uBlacks doc. */
+  blacks: number
+  /** Tone-curve control points, [x,y] in 0..255, sorted by x. Identity =
+   * straight line from (0,0) to (255,255). Regenerated into a 256-entry LUT
+   * (src/lib/toneCurve.ts) on point-release, not every drag frame. */
+  toneCurve: CurvePoint[]
+
+  // --- Reserved for S5 (Color panel) — TYPE ONLY, no shader logic yet ---
+  temp?: number
+  tint?: number
+  vibrance?: number
+  saturation?: number
+  /** 8-band HSL adjustments, keyed by band name (red/orange/yellow/green/
+   * aqua/blue/purple/magenta), each {hue, saturation, luminance}. */
+  hsl?: Record<string, { hue: number; saturation: number; luminance: number }>
+  splitTone?: { shadowHue: number; shadowSat: number; highlightHue: number; highlightSat: number; balance: number }
+  blackAndWhite?: boolean
+
+  // --- Reserved for S6 (Effects panel) — TYPE ONLY, no shader logic yet ---
+  clarity?: number
+  texture?: number
+  sharpen?: number
+  vignette?: number
+  grain?: number
+
+  // --- Reserved for S7 (Geometry) — TYPE ONLY, no shader logic yet ---
+  rotate?: number
+  crop?: { x: number; y: number; width: number; height: number }
+}
+
+/** Top-level shape of a photo's persisted edit-state. Currently just the
+ * `global` develop-panel block; later slices (presets, local adjustments)
+ * add sibling keys here additively. */
+export interface PhotoEdits {
+  global: GlobalEdits
 }
 
 export interface SessionStore {
@@ -60,7 +114,8 @@ export interface SessionStore {
   /** Object URL for displaying one photo from a session's Edits\ folder. */
   getPhotoBlobUrl(sessionName: string, filename: string): Promise<string>
 
-  /** Current edit values for one photo, defaulting to {exposure:0, contrast:0}. */
+  /** Current edit values for one photo, defaulting to DEFAULT_EDITS (identity —
+   * all Light-panel sliders at 0, tone curve = identity line). */
   getEdits(sessionName: string, filename: string): Promise<PhotoEdits>
 
   /** Persist edit values for one photo (read-modify-write the whole sidecar).
