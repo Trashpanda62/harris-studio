@@ -4,7 +4,7 @@
 
 type Entry = MockFileHandle | MockDirectoryHandle
 
-type FileContent = string | ArrayBuffer
+type FileContent = string | ArrayBuffer | Blob
 
 export class MockFileHandle {
   kind = 'file' as const

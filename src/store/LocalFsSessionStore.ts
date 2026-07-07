@@ -2,10 +2,17 @@ import type { GlobalEdits, PhotoEdits, RescanResult, SessionDetail, SessionStore
 import { loadRootHandle, saveRootHandle } from './handleDb'
 import { DEFAULT_EDITS, diffRescan, makeDefaultSessionJson, reconcilePhotoOrder, type SessionJson } from './sessionJson'
 import { BUILTIN_PRESETS, type Preset } from './presets'
+import { exportFilenameForIndex } from '../lib/exportFilename'
+import { bakePhotoToJpegBlob } from '../lib/exportRender'
 
 const EDITS_SUBFOLDER = 'Edits'
 const COCKPIT_DIR = '.cockpit'
 const SESSION_JSON_FILE = 'session.json'
+// S9: export target folder — sibling to Edits\/RAW\/etc, NEVER Edits\ itself
+// (which stays the cockpit's read-only source per the locked non-destructive
+// rule). See B3 in the plan: Drive's `edits/` folder already expects clean
+// web-size JPEGs here, dragged in manually by Steve — no Drive API needed.
+const EXPORT_SUBFOLDER = 'Cockpit-Export'
 // S8: vault-wide custom-preset store — lives at <Sessions root>\.cockpit\presets.json,
 // a SIBLING of the per-session folders (NOT nested inside any one session's
 // own .cockpit\session.json), so presets are shared across every session.
@@ -562,5 +569,52 @@ export class LocalFsSessionStore implements SessionStore {
     const updated: PresetsJson = { ...json, customPresets: [...json.customPresets, preset] }
     await this.writePresetsJson(updated)
     return preset
+  }
+
+  /** Shared helper: the ACTIVE (non-deleted) photoOrder for a session, in
+   * its persisted order — the same list exportSession() loops and the same
+   * list exportPhoto() indexes into for its numeric prefix. */
+  private async getActivePhotoOrder(sessionDir: FileSystemDirectoryHandle): Promise<string[]> {
+    const json = await this.readOrInitSessionJson(sessionDir)
+    return json.photoOrder.filter((f) => !json.photos[f]?.deleted)
+  }
+
+  async exportPhoto(sessionName: string, filename: string): Promise<Blob> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const activeOrder = await this.getActivePhotoOrder(sessionDir)
+    const index = activeOrder.indexOf(filename)
+    if (index === -1) {
+      throw new Error(`exportPhoto: ${filename} is not in ${sessionName}'s active photoOrder`)
+    }
+
+    const editsDir = await sessionDir.getDirectoryHandle(EDITS_SUBFOLDER)
+    const sourceFileHandle = await editsDir.getFileHandle(filename)
+    const sourceFile = await sourceFileHandle.getFile()
+
+    const json = await this.readOrInitSessionJson(sessionDir)
+    const edits = json.photos[filename]?.edits ?? { ...DEFAULT_EDITS }
+
+    const blob = await bakePhotoToJpegBlob(sourceFile, edits, 0.92)
+
+    const exportDir = await sessionDir.getDirectoryHandle(EXPORT_SUBFOLDER, { create: true })
+    const exportFilename = exportFilenameForIndex(index, filename, activeOrder.length)
+    const destHandle = await exportDir.getFileHandle(exportFilename, { create: true })
+    const writable = await destHandle.createWritable()
+    await writable.write(blob)
+    await writable.close()
+
+    return blob
+  }
+
+  async exportSession(sessionName: string, onProgress?: (done: number, total: number) => void): Promise<void> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const activeOrder = await this.getActivePhotoOrder(sessionDir)
+    const total = activeOrder.length
+    let done = 0
+    for (const filename of activeOrder) {
+      await this.exportPhoto(sessionName, filename)
+      done += 1
+      onProgress?.(done, total)
+    }
   }
 }

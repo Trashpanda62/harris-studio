@@ -26,6 +26,13 @@ export function SessionGrid() {
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
 
+  // S9: batch "Export Session" — loops exportPhoto over the active
+  // photoOrder (see LocalFsSessionStore.exportSession), reporting progress
+  // as "Exporting N/total…" via the onProgress callback.
+  const [exporting, setExporting] = useState(false)
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null)
+  const [exportMessage, setExportMessage] = useState<string | null>(null)
+
   const load = useCallback(async () => {
     if (!sessionName) return
     setLoading(true)
@@ -231,6 +238,23 @@ export function SessionGrid() {
     }
   }
 
+  const handleExportSession = async () => {
+    if (photoOrder.length === 0) return
+    setExporting(true)
+    setExportMessage(null)
+    setExportProgress({ done: 0, total: photoOrder.length })
+    setError(null)
+    try {
+      await sessionStore.exportSession(sessionName, (done, total) => setExportProgress({ done, total }))
+      setExportMessage(`Exported ${photoOrder.length} photo(s) to Cockpit-Export\\ ✓`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setExporting(false)
+      setExportProgress(null)
+    }
+  }
+
   const handleRescan = async () => {
     setBusy(true)
     setError(null)
@@ -258,6 +282,12 @@ export function SessionGrid() {
       {error && <p style={{ color: '#c0392b' }}>{error}</p>}
       {rescanMessage && <p style={{ color: '#2d6a4f' }}>{rescanMessage}</p>}
       {actionMessage && !pendingMove && <p style={{ color: '#2d6a4f' }}>{actionMessage}</p>}
+      {exportProgress && (
+        <p style={{ color: '#2d6a4f' }}>
+          Exporting {exportProgress.done}/{exportProgress.total}…
+        </p>
+      )}
+      {exportMessage && !exportProgress && <p style={{ color: '#2d6a4f' }}>{exportMessage}</p>}
 
       {pendingMove && (
         <div
@@ -328,6 +358,9 @@ export function SessionGrid() {
         </button>
         <button onClick={() => setShowTrash((v) => !v)} disabled={busy}>
           {showTrash ? 'Back to Photos' : `Trash (${trashedOrder.length})`}
+        </button>
+        <button onClick={handleExportSession} disabled={busy || exporting || photoOrder.length === 0} style={{ marginLeft: 'auto' }}>
+          {exporting ? 'Exporting…' : 'Export Session'}
         </button>
       </div>
 

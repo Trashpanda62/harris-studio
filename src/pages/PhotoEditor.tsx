@@ -67,6 +67,11 @@ export function PhotoEditor() {
   const [appliedPresetName, setAppliedPresetName] = useState<string | null>(null)
   const [presetSaving, setPresetSaving] = useState(false)
 
+  // S9: single-photo export ("bakes the CURRENT edit-state into
+  // Cockpit-Export\<NN>_<filename>" — see LocalFsSessionStore.exportPhoto).
+  const [exporting, setExporting] = useState(false)
+  const [exportMessage, setExportMessage] = useState<string | null>(null)
+
   // S8: prev/next navigation within the current session's photoOrder —
   // loaded once per sessionName so arrow-key/button nav never needs to
   // return to the grid page. See src/lib/photoNav.ts for the wrap-around
@@ -300,6 +305,26 @@ export function PhotoEditor() {
     }
   }
 
+  // S9: export the CURRENT photo (its LAST-SAVED edit-state — export reads
+  // from the sidecar, not in-memory `edits`/`transform`, so it always bakes
+  // exactly what's persisted; the debounced autosave above means any recent
+  // slider drag has almost certainly already landed by the time Steve clicks
+  // Export, matching the same "reload survives" contract every other save
+  // path relies on).
+  const handleExportPhoto = async () => {
+    setExporting(true)
+    setExportMessage(null)
+    setError(null)
+    try {
+      await sessionStore.exportPhoto(sessionName, filename)
+      setExportMessage(`Exported to Cockpit-Export\\ ✓`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setExporting(false)
+    }
+  }
+
   // S8 Prev/Next — navigate within the CURRENT session's photoOrder without
   // returning to the grid: just swaps the route param, which re-triggers
   // the photo-load effect above (new image + edit-state, same session).
@@ -355,8 +380,12 @@ export function PhotoEditor() {
         <button type="button" onClick={goToNext} disabled={photoOrder.length === 0} aria-label="Next photo">
           Next &rarr;
         </button>
+        <button type="button" onClick={handleExportPhoto} disabled={exporting || loading} style={{ marginLeft: 'auto' }}>
+          {exporting ? 'Exporting…' : 'Export'}
+        </button>
       </div>
       {error && <p style={{ color: '#c0392b' }}>{error}</p>}
+      {exportMessage && <p style={{ color: '#2d6a4f' }}>{exportMessage}</p>}
       {loading && <p>Loading photo…</p>}
       <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-start' }}>
         <div style={{ position: 'relative', width: 640, maxWidth: '100%' }}>

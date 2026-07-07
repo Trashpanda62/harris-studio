@@ -327,4 +327,24 @@ export interface SessionStore {
    * entry (id derived from the name; disambiguated if it collides). Returns
    * the saved preset (with its final id). */
   savePreset(name: string, edits: Partial<GlobalEdits>): Promise<Preset>
+
+  /** S9: bakes ONE photo's current edit-state (fixed order: tone/curve ->
+   * color/HSL -> detail -> vignette/grain -> crop/rotate -> B&W last, see
+   * src/lib/exportBake.ts) from its SOURCE bytes in Edits\ (untouched —
+   * never overwritten) into a baked JPEG (quality 0.92), and writes it to
+   * `<Session>\Cockpit-Export\<NN>_<originalFilename>` (created if absent),
+   * where NN is the photo's 1-based position in the CURRENT active (non
+   * -deleted) photoOrder, zero-padded (see src/lib/exportFilename.ts).
+   * Creating the folder and disambiguating are the store's job; callers just
+   * get back the JPEG Blob that was written. Throws if filename isn't found
+   * in the session's active photoOrder. */
+  exportPhoto(sessionName: string, filename: string): Promise<Blob>
+
+  /** S9: loops exportPhoto over the session's active (non-deleted)
+   * photoOrder, writing every baked JPEG into `Cockpit-Export\`. Soft
+   * -deleted photos are skipped entirely (never exported, matching every
+   * other read path's active/trash split). `onProgress`, if provided, is
+   * called after each photo finishes (1-based `done` out of `total`) so
+   * callers can render a "Exporting N/total…" indicator. */
+  exportSession(sessionName: string, onProgress?: (done: number, total: number) => void): Promise<void>
 }
