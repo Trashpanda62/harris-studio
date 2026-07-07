@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { sessionStore } from '../store/storeInstance'
 import { debounce } from '../lib/debounce'
 import { DevelopRenderer } from '../lib/pixiRenderer'
@@ -12,6 +12,9 @@ import { ColorPanel } from '../components/ColorPanel'
 import { EffectsPanel } from '../components/EffectsPanel'
 import { GeometryPanel } from '../components/GeometryPanel'
 import { CropOverlay } from '../components/CropOverlay'
+import { PresetsPanel } from '../components/PresetsPanel'
+import { applyPreset, type Preset } from '../store/presets'
+import { nextPhotoIndex, previousPhotoIndex } from '../lib/photoNav'
 
 // S4: real shader-based Light panel (PixiJS + custom GLSL develop shader —
 // see src/lib/pixiRenderer.ts + src/lib/developShader.ts for the pipeline).
@@ -47,6 +50,7 @@ export function PhotoEditor() {
   const { name, id } = useParams<{ name: string; id: string }>()
   const sessionName = name ? decodeURIComponent(name) : ''
   const filename = id ? decodeURIComponent(id) : ''
+  const navigate = useNavigate()
 
   const canvasContainerRef = useRef<HTMLDivElement>(null)
   const rendererRef = useRef<DevelopRenderer | null>(null)
@@ -57,6 +61,18 @@ export function PhotoEditor() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  // S8: presets (starter pack + custom) + which one (if any) was last
+  // clicked-to-apply on THIS photo — label only, see appliedPresetName doc.
+  const [presets, setPresets] = useState<Preset[]>([])
+  const [appliedPresetName, setAppliedPresetName] = useState<string | null>(null)
+  const [presetSaving, setPresetSaving] = useState(false)
+
+  // S8: prev/next navigation within the current session's photoOrder —
+  // loaded once per sessionName so arrow-key/button nav never needs to
+  // return to the grid page. See src/lib/photoNav.ts for the wrap-around
+  // index math + its documented rationale.
+  const [photoOrder, setPhotoOrder] = useState<string[]>([])
+
   const debouncedSave = useMemo(
     () =>
       debounce((toSave: PhotoEdits) => {
@@ -66,6 +82,58 @@ export function PhotoEditor() {
       }, 500),
     [sessionName, filename],
   )
+
+  // Load the session's photoOrder once per session (not per photo) so
+  // Prev/Next never has to round-trip through the grid page.
+  useEffect(() => {
+    if (!sessionName) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const detail = await sessionStore.getSession(sessionName)
+        if (!cancelled) setPhotoOrder(detail.photoOrder)
+      } catch {
+        // Non-fatal for the editor itself — Prev/Next simply won't have
+        // anywhere to go; the rest of the page still works.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [sessionName])
+
+  // Load presets once (vault-wide, not per-photo) + this photo's applied-
+  // preset label whenever the photo changes.
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const list = await sessionStore.listPresets()
+        if (!cancelled) setPresets(list)
+      } catch {
+        // Non-fatal — Presets panel just shows empty until reconnect/retry.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!sessionName || !filename) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const label = await sessionStore.getAppliedPresetName(sessionName, filename)
+        if (!cancelled) setAppliedPresetName(label)
+      } catch {
+        if (!cancelled) setAppliedPresetName(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [sessionName, filename])
 
   // Create the PixiJS renderer once per photo view; destroy on unmount.
   useEffect(() => {
@@ -197,12 +265,97 @@ export function PhotoEditor() {
   const lockedAspectRatio =
     transform.aspectLock && transform.cropRect.h > 0 ? transform.cropRect.w / transform.cropRect.h : null
 
+  // S8: click-to-apply MERGES the preset's partial edits into the CURRENT
+  // photo's edit-state (applyPreset() is a pure one-time merge — see
+  // presets.ts). Still fully adjustable afterward via any panel; never
+  // re-applied automatically, never auto-batch across other photos. Records
+  // the preset's name on the sidecar purely as a label (appliedPresetName).
+  const handleApplyPreset = (preset: Preset) => {
+    const next = applyPreset(edits, preset)
+    setEdits(next)
+    setAppliedPresetName(preset.name)
+    rendererRef.current?.updateEdits(next)
+    // Bypass the debounce for this one — applying a preset is a discrete,
+    // deliberate click (like a button), not a chatty slider drag, and the
+    // label should land in the same write as the merged values.
+    sessionStore.saveEdits(sessionName, filename, { global: next, transform }, preset.name).catch((err) => {
+      setError(err instanceof Error ? err.message : String(err))
+    })
+  }
+
+  // S8: "Save current as new preset" — snapshots the CURRENT photo's full
+  // global edit-state (every Light/Color/Effects field, not just what a
+  // starter preset happened to touch) as a new custom preset, appended to
+  // the vault-wide .cockpit/presets.json. Does not touch `transform` —
+  // presets are looks/grades, not per-photo geometry.
+  const handleSaveCurrentAsPreset = async (name: string) => {
+    setPresetSaving(true)
+    try {
+      const saved = await sessionStore.savePreset(name, { ...edits })
+      setPresets((prev) => [...prev, saved])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPresetSaving(false)
+    }
+  }
+
+  // S8 Prev/Next — navigate within the CURRENT session's photoOrder without
+  // returning to the grid: just swaps the route param, which re-triggers
+  // the photo-load effect above (new image + edit-state, same session).
+  const goToOffset = useCallback(
+    (indexPicker: (currentIndex: number, orderLength: number) => number) => {
+      if (photoOrder.length === 0) return
+      const currentIndex = photoOrder.indexOf(filename)
+      // If the current photo somehow isn't in photoOrder yet (e.g. still
+      // loading), treat it as "before the first" so Next still lands on a
+      // sane photo.
+      const from = currentIndex === -1 ? -1 : currentIndex
+      const nextIndex = indexPicker(from, photoOrder.length)
+      if (nextIndex === -1) return
+      const nextFilename = photoOrder[nextIndex]
+      navigate(`/session/${encodeURIComponent(sessionName)}/photo/${encodeURIComponent(nextFilename)}`)
+    },
+    [photoOrder, filename, sessionName, navigate],
+  )
+
+  const goToPrevious = useCallback(() => goToOffset(previousPhotoIndex), [goToOffset])
+  const goToNext = useCallback(() => goToOffset(nextPhotoIndex), [goToOffset])
+
+  // Left/Right arrow keys navigate Prev/Next, as long as focus isn't inside
+  // a text input (e.g. the "Save current as new preset" name field) where
+  // arrow keys need to move the text cursor instead.
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        goToPrevious()
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        goToNext()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [goToPrevious, goToNext])
+
   return (
     <div style={{ padding: 24 }}>
       <p>
         <Link to={`/session/${encodeURIComponent(sessionName)}`}>&larr; {sessionName}</Link>
       </p>
-      <h1>{filename}</h1>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <button type="button" onClick={goToPrevious} disabled={photoOrder.length === 0} aria-label="Previous photo">
+          &larr; Prev
+        </button>
+        <h1 style={{ margin: 0 }}>{filename}</h1>
+        <button type="button" onClick={goToNext} disabled={photoOrder.length === 0} aria-label="Next photo">
+          Next &rarr;
+        </button>
+      </div>
       {error && <p style={{ color: '#c0392b' }}>{error}</p>}
       {loading && <p>Loading photo…</p>}
       <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-start' }}>
@@ -269,6 +422,15 @@ export function PhotoEditor() {
               imageAspect={imageAspect}
               onChange={handleTransformChange}
               onRelease={handleTransformRelease}
+            />
+          </div>
+          <div style={{ marginTop: 24 }}>
+            <PresetsPanel
+              presets={presets}
+              appliedPresetName={appliedPresetName}
+              onApply={handleApplyPreset}
+              onSaveCurrent={handleSaveCurrentAsPreset}
+              saving={presetSaving}
             />
           </div>
         </div>

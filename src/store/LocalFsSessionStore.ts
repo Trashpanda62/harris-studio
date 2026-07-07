@@ -1,10 +1,48 @@
-import type { PhotoEdits, RescanResult, SessionDetail, SessionStore, SessionSummary } from './SessionStore'
+import type { GlobalEdits, PhotoEdits, RescanResult, SessionDetail, SessionStore, SessionSummary } from './SessionStore'
 import { loadRootHandle, saveRootHandle } from './handleDb'
 import { DEFAULT_EDITS, diffRescan, makeDefaultSessionJson, reconcilePhotoOrder, type SessionJson } from './sessionJson'
+import { BUILTIN_PRESETS, type Preset } from './presets'
 
 const EDITS_SUBFOLDER = 'Edits'
 const COCKPIT_DIR = '.cockpit'
 const SESSION_JSON_FILE = 'session.json'
+// S8: vault-wide custom-preset store — lives at <Sessions root>\.cockpit\presets.json,
+// a SIBLING of the per-session folders (NOT nested inside any one session's
+// own .cockpit\session.json), so presets are shared across every session.
+const PRESETS_JSON_FILE = 'presets.json'
+
+/** Shape of the root-level `.cockpit/presets.json` file: just the
+ * user-saved custom presets. Built-ins are never persisted — they always
+ * come from the hardcoded BUILTIN_PRESETS array and are merged in at read
+ * time by listPresets(). */
+interface PresetsJson {
+  schemaVersion: 1
+  customPresets: Preset[]
+}
+
+function makeDefaultPresetsJson(): PresetsJson {
+  return { schemaVersion: 1, customPresets: [] }
+}
+
+/** Turn a user-typed preset name into a stable id slug, disambiguating
+ * against any existing ids the same way disambiguateFilename does for
+ * filenames (append "-2", "-3", ... if needed). */
+function slugifyPresetId(name: string, existingIds: Set<string>): string {
+  const base =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'preset'
+  if (!existingIds.has(base)) return base
+  let counter = 2
+  let candidate = `${base}-${counter}`
+  while (existingIds.has(candidate)) {
+    counter += 1
+    candidate = `${base}-${counter}`
+  }
+  return candidate
+}
 
 function isImageFile(name: string): boolean {
   const lower = name.toLowerCase()
@@ -201,7 +239,12 @@ export class LocalFsSessionStore implements SessionStore {
     return entry ? { ...entry.edits } : { ...DEFAULT_EDITS }
   }
 
-  async saveEdits(sessionName: string, filename: string, edits: PhotoEdits): Promise<void> {
+  async saveEdits(
+    sessionName: string,
+    filename: string,
+    edits: PhotoEdits,
+    appliedPresetName?: string | null,
+  ): Promise<void> {
     const sessionDir = await this.getSessionDirHandle(sessionName)
     const editsDir = await sessionDir.getDirectoryHandle(EDITS_SUBFOLDER)
     const filesOnDisk: string[] = []
@@ -216,14 +259,25 @@ export class LocalFsSessionStore implements SessionStore {
     if (!json) {
       json = makeDefaultSessionJson(sessionName, filesOnDisk)
     }
+    const existingEntry = json.photos[filename]
+    // appliedPresetName undefined => leave existing label untouched;
+    // null => explicitly clear; string => set. See the interface doc.
+    const nextPresetName =
+      appliedPresetName === undefined ? existingEntry?.appliedPresetName : (appliedPresetName ?? undefined)
     json = {
       ...json,
       photos: {
         ...json.photos,
-        [filename]: { ...json.photos[filename], edits: { ...edits } },
+        [filename]: { ...existingEntry, edits: { ...edits }, appliedPresetName: nextPresetName },
       },
     }
     await this.writeSessionJson(sessionDir, json)
+  }
+
+  async getAppliedPresetName(sessionName: string, filename: string): Promise<string | null> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const json = await this.readSessionJson(sessionDir)
+    return json?.photos[filename]?.appliedPresetName ?? null
   }
 
   /** Shared read helper: reads the sidecar, falling back to a freshly
@@ -467,5 +521,46 @@ export class LocalFsSessionStore implements SessionStore {
       photos: remainingPhotos,
     }
     await this.writeSessionJson(sourceDir, updated)
+  }
+
+  /** Root-level (vault-wide) `.cockpit/` — sibling to every session folder,
+   * distinct from a session's own `.cockpit\session.json`. Used only for
+   * presets.json. */
+  private async readPresetsJson(): Promise<PresetsJson> {
+    const root = this.requireRoot()
+    try {
+      const cockpitDir = await root.getDirectoryHandle(COCKPIT_DIR)
+      const fileHandle = await cockpitDir.getFileHandle(PRESETS_JSON_FILE)
+      const file = await fileHandle.getFile()
+      const text = await file.text()
+      return JSON.parse(text) as PresetsJson
+    } catch {
+      return makeDefaultPresetsJson()
+    }
+  }
+
+  private async writePresetsJson(json: PresetsJson): Promise<void> {
+    const root = this.requireRoot()
+    const cockpitDir = await root.getDirectoryHandle(COCKPIT_DIR, { create: true })
+    const fileHandle = await cockpitDir.getFileHandle(PRESETS_JSON_FILE, { create: true })
+    const writable = await fileHandle.createWritable()
+    await writable.write(JSON.stringify(json, null, 2))
+    await writable.close()
+  }
+
+  async listPresets(): Promise<Preset[]> {
+    const { customPresets } = await this.readPresetsJson()
+    return [...BUILTIN_PRESETS, ...customPresets]
+  }
+
+  async savePreset(name: string, edits: Partial<GlobalEdits>): Promise<Preset> {
+    const json = await this.readPresetsJson()
+    const existingIds = new Set([...BUILTIN_PRESETS, ...json.customPresets].map((p) => p.id))
+    const id = slugifyPresetId(name, existingIds)
+    const preset: Preset = { id, name, isBuiltIn: false, edits: { ...edits } }
+
+    const updated: PresetsJson = { ...json, customPresets: [...json.customPresets, preset] }
+    await this.writePresetsJson(updated)
+    return preset
   }
 }

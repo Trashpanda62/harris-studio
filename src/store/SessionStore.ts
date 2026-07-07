@@ -14,6 +14,7 @@
 // a breaking change later.
 
 import type { CurvePoint } from '../lib/toneCurve'
+import type { Preset } from './presets'
 
 export interface SessionSummary {
   name: string
@@ -245,8 +246,27 @@ export interface SessionStore {
 
   /** Persist edit values for one photo (read-modify-write the whole sidecar).
    * Callers should debounce rapid-fire calls (e.g. slider drags) themselves,
-   * though an implementation may also debounce internally. */
-  saveEdits(sessionName: string, filename: string, edits: PhotoEdits): Promise<void>
+   * though an implementation may also debounce internally.
+   *
+   * `appliedPresetName` (S8, optional): when provided, also sets the
+   * photo's sidecar `appliedPresetName` label (see PhotoEntry in
+   * sessionJson.ts) — purely a UI label for "which preset was last
+   * clicked-to-apply here," never a live binding. Pass `null` to explicitly
+   * clear the label (not currently done by any caller, but supported);
+   * omit the argument entirely to leave the existing label untouched (the
+   * common case — every plain slider-drag save must NOT clear a
+   * previously-applied preset's label). */
+  saveEdits(
+    sessionName: string,
+    filename: string,
+    edits: PhotoEdits,
+    appliedPresetName?: string | null,
+  ): Promise<void>
+
+  /** S8: the photo's current `appliedPresetName` label (see PhotoEntry doc),
+   * or null if none has ever been applied. Label only — never re-applies
+   * the preset's values. */
+  getAppliedPresetName(sessionName: string, filename: string): Promise<string | null>
 
   /** Persist a new photo display order (drag-reorder). Only reorders —
    * never adds/removes entries. Throws if newOrder isn't a permutation of
@@ -292,4 +312,19 @@ export interface SessionStore {
    * Removes the filename from sourceSession's photoOrder/sidecar and does a
    * real removeEntry() on the source file — irreversible, like emptyTrash. */
   removeMovedPhoto(sourceSession: string, filename: string): Promise<void>
+
+  /** S8: built-in starter-pack presets (hardcoded, BUILTIN_PRESETS in
+   * presets.ts) merged with any user-saved custom presets read from the
+   * vault-wide `.cockpit/presets.json` — a SIBLING of the session folders at
+   * the root of the granted Sessions\ directory handle, not inside any one
+   * session. Built-ins always come first, in BUILTIN_PRESETS order;
+   * customs follow in the order they were saved. */
+  listPresets(): Promise<Preset[]>
+
+  /** S8: append a new custom preset (`{id, name, isBuiltIn:false, edits}`)
+   * to the vault-wide `.cockpit/presets.json`, creating the file/folder if
+   * absent. Never mutates/overwrites an existing preset — always a new
+   * entry (id derived from the name; disambiguated if it collides). Returns
+   * the saved preset (with its final id). */
+  savePreset(name: string, edits: Partial<GlobalEdits>): Promise<Preset>
 }

@@ -19,6 +19,13 @@ export interface PhotoEntry {
   /** Soft-delete flag (S2). File on disk is untouched; only emptyTrash()
    * performs a real removeEntry(). Absent/false = not deleted. */
   deleted?: boolean
+  /** S8: name of the preset last clicked-to-apply on this photo, purely a
+   * label for the UI (e.g. "Applied: Warm Farm") — NOT a live binding. The
+   * preset's values were merged into `edits` once at apply-time; editing a
+   * slider afterward does not clear this label, and re-editing the preset
+   * itself (if custom) never retroactively changes this photo. Absent = no
+   * preset has ever been applied (or the photo's edits predate S8). */
+  appliedPresetName?: string
 }
 
 export interface SessionJson {

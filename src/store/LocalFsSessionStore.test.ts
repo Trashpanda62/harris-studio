@@ -463,3 +463,99 @@ describe('debounced saves', () => {
     }
   })
 })
+
+describe('S8: listPresets/savePreset', () => {
+  it('listPresets returns all 7 built-ins with no vault-wide presets.json yet', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    const presets = await store.listPresets()
+
+    expect(presets).toHaveLength(7)
+    expect(presets.every((p) => p.isBuiltIn)).toBe(true)
+    expect(presets.map((p) => p.id)).toContain('harris-signature')
+  })
+
+  it('savePreset appends a custom preset that round-trips via listPresets on a fresh store instance', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    const saved = await store.savePreset('My Look', { exposure: 12, contrast: -3 })
+    expect(saved.isBuiltIn).toBe(false)
+    expect(saved.name).toBe('My Look')
+    expect(saved.edits).toEqual({ exposure: 12, contrast: -3 })
+
+    // Simulate reload: fresh store instance reading the same backing tree.
+    const reloadedStore = makeStore(root)
+    const presets = await reloadedStore.listPresets()
+
+    expect(presets).toHaveLength(8) // 7 built-ins + 1 custom
+    const custom = presets.find((p) => p.name === 'My Look')
+    expect(custom).toBeDefined()
+    expect(custom!.isBuiltIn).toBe(false)
+    expect(custom!.edits).toEqual({ exposure: 12, contrast: -3 })
+  })
+
+  it('persists presets.json at the ROOT (vault-wide), not inside any one session folder', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    await store.savePreset('Root Level Look', { saturation: 5 })
+
+    const cockpitDir = await root.getDirectoryHandle('.cockpit')
+    const fileHandle = await cockpitDir.getFileHandle('presets.json')
+    const file = await fileHandle.getFile()
+    const json = JSON.parse(await file.text())
+
+    expect(json.customPresets).toHaveLength(1)
+    expect(json.customPresets[0]).toMatchObject({ name: 'Root Level Look', isBuiltIn: false })
+  })
+
+  it('disambiguates a custom preset id that collides with an existing one', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    const first = await store.savePreset('Warm Farm', { exposure: 1 }) // collides with built-in id "warm-farm"
+    expect(first.id).not.toBe('warm-farm')
+
+    const presets = await store.listPresets()
+    expect(presets.filter((p) => p.name === 'Warm Farm')).toHaveLength(2) // built-in + custom
+  })
+})
+
+describe('S8: saveEdits appliedPresetName label', () => {
+  it('setting appliedPresetName on saveEdits persists it, readable via getAppliedPresetName', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    await store.getSession(SESSION_NAME)
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', makeEdits({ exposure: 6 }), 'Harris Signature')
+
+    const label = await store.getAppliedPresetName(SESSION_NAME, 'IMG_001.jpg')
+    expect(label).toBe('Harris Signature')
+  })
+
+  it('a plain saveEdits with no appliedPresetName argument leaves an existing label untouched', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    await store.getSession(SESSION_NAME)
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', makeEdits({ exposure: 6 }), 'Harris Signature')
+    // Simulate a later plain slider tweak (no preset argument) — label must survive.
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', makeEdits({ exposure: 9 }))
+
+    const label = await store.getAppliedPresetName(SESSION_NAME, 'IMG_001.jpg')
+    expect(label).toBe('Harris Signature')
+    const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
+    expect(edits.global.exposure).toBe(9)
+  })
+
+  it('getAppliedPresetName returns null when no preset has ever been applied', async () => {
+    const root = makeSessionDir()
+    const store = makeStore(root)
+
+    await store.getSession(SESSION_NAME)
+    const label = await store.getAppliedPresetName(SESSION_NAME, 'IMG_001.jpg')
+    expect(label).toBeNull()
+  })
+})
