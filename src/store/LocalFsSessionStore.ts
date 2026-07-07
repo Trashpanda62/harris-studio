@@ -377,4 +377,95 @@ export class LocalFsSessionStore implements SessionStore {
 
     return { added, missing }
   }
+
+  /** Picks a filename that doesn't already exist in destEditsDir, appending
+   * " (2)", " (3)", etc. before the extension if needed. Never overwrites. */
+  private async disambiguateFilename(
+    destEditsDir: FileSystemDirectoryHandle,
+    filename: string,
+  ): Promise<string> {
+    const exists = async (name: string): Promise<boolean> => {
+      try {
+        await destEditsDir.getFileHandle(name)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    if (!(await exists(filename))) return filename
+
+    const dotIndex = filename.lastIndexOf('.')
+    const base = dotIndex === -1 ? filename : filename.slice(0, dotIndex)
+    const ext = dotIndex === -1 ? '' : filename.slice(dotIndex)
+
+    let counter = 2
+    let candidate = `${base} (${counter})${ext}`
+    while (await exists(candidate)) {
+      counter += 1
+      candidate = `${base} (${counter})${ext}`
+    }
+    return candidate
+  }
+
+  async copyPhoto(sourceSession: string, filename: string, destSession: string): Promise<string> {
+    const sourceDir = await this.getSessionDirHandle(sourceSession)
+    const sourceEditsDir = await sourceDir.getDirectoryHandle(EDITS_SUBFOLDER)
+    const sourceFileHandle = await sourceEditsDir.getFileHandle(filename)
+    const sourceFile = await sourceFileHandle.getFile()
+    const bytes = await sourceFile.arrayBuffer()
+
+    const destDir = await this.getSessionDirHandle(destSession)
+    const destEditsDir = await destDir.getDirectoryHandle(EDITS_SUBFOLDER, { create: true })
+
+    const destFilename = await this.disambiguateFilename(destEditsDir, filename)
+    const destFileHandle = await destEditsDir.getFileHandle(destFilename, { create: true })
+    const writable = await destFileHandle.createWritable()
+    await writable.write(bytes)
+    await writable.close()
+
+    // Copy edit-state / preset-ref from the source sidecar into the
+    // destination sidecar, under the (possibly disambiguated) dest filename.
+    const sourceJson = await this.readOrInitSessionJson(sourceDir)
+    const sourceEntry = sourceJson.photos[filename]
+    const destJson = await this.readOrInitSessionJson(destDir)
+
+    const copiedEntry: SessionJson['photos'][string] = sourceEntry
+      ? { ...sourceEntry, deleted: false }
+      : { edits: { ...DEFAULT_EDITS } }
+
+    const updatedDestJson: SessionJson = {
+      ...destJson,
+      photoOrder: [...destJson.photoOrder, destFilename],
+      photos: {
+        ...destJson.photos,
+        [destFilename]: copiedEntry,
+      },
+    }
+    await this.writeSessionJson(destDir, updatedDestJson)
+
+    return destFilename
+  }
+
+  async removeMovedPhoto(sourceSession: string, filename: string): Promise<void> {
+    const sourceDir = await this.getSessionDirHandle(sourceSession)
+    const sourceEditsDir = await sourceDir.getDirectoryHandle(EDITS_SUBFOLDER)
+
+    try {
+      await sourceEditsDir.removeEntry(filename)
+    } catch {
+      // Already gone on disk — still drop it from the sidecar below.
+    }
+
+    const json = await this.readOrInitSessionJson(sourceDir)
+    const remainingPhotos = { ...json.photos }
+    delete remainingPhotos[filename]
+
+    const updated: SessionJson = {
+      ...json,
+      photoOrder: json.photoOrder.filter((f) => f !== filename),
+      photos: remainingPhotos,
+    }
+    await this.writeSessionJson(sourceDir, updated)
+  }
 }

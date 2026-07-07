@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { sessionStore } from '../store/storeInstance'
 
+type PendingMove = {
+  destSession: string
+  filenames: string[]
+}
+
 export function SessionGrid() {
   const { name } = useParams<{ name: string }>()
   const sessionName = name ? decodeURIComponent(name) : ''
@@ -15,6 +20,11 @@ export function SessionGrid() {
   const [dragFilename, setDragFilename] = useState<string | null>(null)
   const [rescanMessage, setRescanMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [otherSessions, setOtherSessions] = useState<string[]>([])
+  const [pickerMode, setPickerMode] = useState<'move' | 'copy' | null>(null)
+  const [pickerTarget, setPickerTarget] = useState('')
+  const [pendingMove, setPendingMove] = useState<PendingMove | null>(null)
+  const [actionMessage, setActionMessage] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!sessionName) return
@@ -50,6 +60,76 @@ export function SessionGrid() {
       cancelled = true
     }
   }, [load])
+
+  const openPicker = async (mode: 'move' | 'copy') => {
+    setError(null)
+    try {
+      const all = await sessionStore.listSessions()
+      const others = all.map((s) => s.name).filter((n) => n !== sessionName)
+      setOtherSessions(others)
+      setPickerTarget(others[0] ?? '')
+      setPickerMode(mode)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const closePicker = () => {
+    setPickerMode(null)
+    setPickerTarget('')
+  }
+
+  const confirmPicker = async () => {
+    if (!pickerMode || !pickerTarget || selected.size === 0) return
+    const mode = pickerMode
+    const dest = pickerTarget
+    const filenames = [...selected]
+    setBusy(true)
+    setError(null)
+    try {
+      for (const filename of filenames) {
+        await sessionStore.copyPhoto(sessionName, filename, dest)
+      }
+      closePicker()
+      clearSelection()
+      setActionMessage(`Copied to ${dest} ✓`)
+      if (mode === 'move') {
+        setPendingMove({ destSession: dest, filenames })
+      }
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirmRemoveOriginals = async () => {
+    if (!pendingMove) return
+    const confirmed = window.confirm(
+      `Remove ${pendingMove.filenames.length} original photo(s) from this session? This cannot be undone.`,
+    )
+    if (!confirmed) return
+    setBusy(true)
+    setError(null)
+    try {
+      for (const filename of pendingMove.filenames) {
+        await sessionStore.removeMovedPhoto(sessionName, filename)
+      }
+      setPendingMove(null)
+      setActionMessage(null)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const cancelRemoveOriginals = () => {
+    setPendingMove(null)
+    setActionMessage(null)
+  }
 
   const toggleSelected = (filename: string) => {
     setSelected((prev) => {
@@ -177,6 +257,67 @@ export function SessionGrid() {
       <h1>{sessionName}</h1>
       {error && <p style={{ color: '#c0392b' }}>{error}</p>}
       {rescanMessage && <p style={{ color: '#2d6a4f' }}>{rescanMessage}</p>}
+      {actionMessage && !pendingMove && <p style={{ color: '#2d6a4f' }}>{actionMessage}</p>}
+
+      {pendingMove && (
+        <div
+          style={{
+            border: '2px solid #2d6a4f',
+            background: '#eef7f1',
+            padding: 16,
+            borderRadius: 6,
+            marginBottom: 16,
+          }}
+        >
+          <p style={{ margin: '0 0 8px' }}>
+            <strong>Copied to {pendingMove.destSession} ✓</strong>
+          </p>
+          <p style={{ margin: '0 0 12px' }}>Remove originals from this session?</p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button onClick={confirmRemoveOriginals} disabled={busy}>
+              Remove originals
+            </button>
+            <button onClick={cancelRemoveOriginals} disabled={busy}>
+              Keep originals
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pickerMode && (
+        <div
+          style={{
+            border: '1px solid #ccc',
+            background: '#f7f7f8',
+            padding: 16,
+            borderRadius: 6,
+            marginBottom: 16,
+          }}
+        >
+          <p style={{ margin: '0 0 8px' }}>
+            <strong>{pickerMode === 'move' ? 'Move' : 'Copy'} to session…</strong>
+          </p>
+          {otherSessions.length === 0 ? (
+            <p>No other sessions found.</p>
+          ) : (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <select value={pickerTarget} onChange={(e) => setPickerTarget(e.target.value)}>
+                {otherSessions.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+              <button onClick={confirmPicker} disabled={busy || !pickerTarget}>
+                Confirm {pickerMode === 'move' ? 'Move' : 'Copy'}
+              </button>
+              <button onClick={closePicker} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
         <button onClick={handleAddPhotos} disabled={busy}>
@@ -207,12 +348,10 @@ export function SessionGrid() {
           <button onClick={handleDeleteSelected} disabled={busy}>
             Delete
           </button>
-          {/* Move/Copy are visually present per S2 plan scope but wired for
-              real in S3 — no-op stubs here, intentionally disabled. */}
-          <button disabled title="Coming in S3">
+          <button onClick={() => openPicker('move')} disabled={busy}>
             Move to session…
           </button>
-          <button disabled title="Coming in S3">
+          <button onClick={() => openPicker('copy')} disabled={busy}>
             Copy to session…
           </button>
           <button onClick={clearSelection} disabled={busy}>

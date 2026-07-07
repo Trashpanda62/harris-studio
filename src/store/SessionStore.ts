@@ -5,11 +5,13 @@
 // implementation of this interface (S1: LocalFsSessionStore; a future hosted
 // multi-tenant version swaps the implementation, not the callers).
 //
-// S1 scope: connect/list/get/edit. S2 (this file, current) adds reorder,
-// add-photos, soft-delete/restore/emptyTrash, rescan. Later slices (S3+)
-// add movePhoto/copyPhoto, exportPhoto/exportSession, listPresets/savePreset,
-// etc. Do not build those yet — this file just shapes the seam so it's
-// obviously extensible without a breaking change later.
+// S1 scope: connect/list/get/edit. S2 adds reorder, add-photos,
+// soft-delete/restore/emptyTrash, rescan. S3 (this file, current) adds
+// copyPhoto/removeMovedPhoto (move between sessions, as two separately
+// confirmed steps — see their doc comments). Later slices add
+// exportPhoto/exportSession, listPresets/savePreset, etc. Do not build those
+// yet — this file just shapes the seam so it's obviously extensible without
+// a breaking change later.
 
 export interface SessionSummary {
   name: string
@@ -92,4 +94,22 @@ export interface SessionStore {
    * append any on-disk files not yet known (persisted), and report (without
    * removing) any known files no longer found on disk. */
   rescan(sessionName: string): Promise<RescanResult>
+
+  /** S3 copy primitive (also the first half of "move"): read the source
+   * photo's bytes from sourceSession's Edits\, write a copy into
+   * destSession's Edits\, copy its edit-state (and any preset reference)
+   * into destSession's sidecar photos map, and append the filename to
+   * destSession's photoOrder. The source session's photoOrder/sidecar/file
+   * are left completely untouched — copy stops there. If a file with the
+   * same filename already exists in the destination, it is disambiguated
+   * with a numeric suffix so nothing is silently overwritten. Returns the
+   * filename actually written in the destination. */
+  copyPhoto(sourceSession: string, filename: string, destSession: string): Promise<string>
+
+  /** S3 second half of "move" — a SEPARATE, explicitly-confirmed step. Only
+   * call this after the UI has confirmed the copy landed in the destination
+   * (e.g. after a successful copyPhoto() and a distinct user confirmation).
+   * Removes the filename from sourceSession's photoOrder/sidecar and does a
+   * real removeEntry() on the source file — irreversible, like emptyTrash. */
+  removeMovedPhoto(sourceSession: string, filename: string): Promise<void>
 }

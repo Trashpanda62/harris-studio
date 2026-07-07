@@ -12,6 +12,17 @@ function makeSessionDir(): MockDirectoryHandle {
   return root
 }
 
+const OTHER_SESSION_NAME = '2026-06-15 Smith Wedding'
+
+/** Seeds a second, empty-of-photos destination session alongside the
+ * standard source session, both under the same root. */
+function makeSessionDirWithDestination(): MockDirectoryHandle {
+  const root = makeSessionDir()
+  const destSession = root._addDirectory(OTHER_SESSION_NAME)
+  destSession._addDirectory('Edits')
+  return root
+}
+
 function makeStore(root: MockDirectoryHandle): LocalFsSessionStore {
   const store = new LocalFsSessionStore()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -282,6 +293,117 @@ describe('S2: addPhotos', () => {
         ;(window as unknown as { showOpenFilePicker: unknown }).showOpenFilePicker = originalPicker
       }
     }
+  })
+})
+
+describe('S3: copyPhoto', () => {
+  it('copy leaves the source untouched and writes correct bytes + edit-state into the destination', async () => {
+    const root = makeSessionDirWithDestination()
+    const store = makeStore(root)
+
+    await store.getSession(SESSION_NAME)
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', { exposure: 33, contrast: -8 })
+
+    const destFilename = await store.copyPhoto(SESSION_NAME, 'IMG_001.jpg', OTHER_SESSION_NAME)
+    expect(destFilename).toBe('IMG_001.jpg')
+
+    // Source is completely untouched: file still present, photoOrder/edits unchanged.
+    const sourceDetail = await store.getSession(SESSION_NAME)
+    expect(sourceDetail.photoOrder).toEqual(['IMG_001.jpg', 'IMG_002.jpg', 'IMG_003.jpg'])
+    const sourceEdits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
+    expect(sourceEdits).toEqual({ exposure: 33, contrast: -8 })
+    const sourceSessionDir = await root.getDirectoryHandle(SESSION_NAME)
+    const sourceEditsDir = await sourceSessionDir.getDirectoryHandle('Edits')
+    await expect(sourceEditsDir.getFileHandle('IMG_001.jpg')).resolves.toBeDefined()
+
+    // Destination has the file, with correct bytes and copied edit-state.
+    const destSessionDir = await root.getDirectoryHandle(OTHER_SESSION_NAME)
+    const destEditsDir = await destSessionDir.getDirectoryHandle('Edits')
+    const destFileHandle = await destEditsDir.getFileHandle('IMG_001.jpg')
+    const destFile = await destFileHandle.getFile()
+    const sourceFileHandle = await sourceEditsDir.getFileHandle('IMG_001.jpg')
+    const sourceFile = await sourceFileHandle.getFile()
+    expect(await destFile.text()).toBe(await sourceFile.text())
+
+    const destDetail = await store.getSession(OTHER_SESSION_NAME)
+    expect(destDetail.photoOrder).toContain('IMG_001.jpg')
+    const destEdits = await store.getEdits(OTHER_SESSION_NAME, 'IMG_001.jpg')
+    expect(destEdits).toEqual({ exposure: 33, contrast: -8 })
+  })
+
+  it('disambiguates the destination filename instead of overwriting an existing file', async () => {
+    const root = makeSessionDirWithDestination()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    // Pre-seed a same-named file already sitting in the destination.
+    const destSessionDir = await root.getDirectoryHandle(OTHER_SESSION_NAME)
+    const destEditsDir = await destSessionDir.getDirectoryHandle('Edits')
+    destEditsDir._addFile('IMG_001.jpg', 'unrelated-existing-photo-bytes')
+
+    const destFilename = await store.copyPhoto(SESSION_NAME, 'IMG_001.jpg', OTHER_SESSION_NAME)
+
+    expect(destFilename).toBe('IMG_001 (2).jpg')
+    // The pre-existing destination file must be untouched.
+    const preExisting = await destEditsDir.getFileHandle('IMG_001.jpg')
+    expect(await (await preExisting.getFile()).text()).toBe('unrelated-existing-photo-bytes')
+  })
+
+  it('defaults to {exposure:0, contrast:0} in the destination when the source has no saved edits', async () => {
+    const root = makeSessionDirWithDestination()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    await store.copyPhoto(SESSION_NAME, 'IMG_002.jpg', OTHER_SESSION_NAME)
+
+    const destEdits = await store.getEdits(OTHER_SESSION_NAME, 'IMG_002.jpg')
+    expect(destEdits).toEqual({ exposure: 0, contrast: 0 })
+  })
+})
+
+describe('S3: move (copyPhoto + removeMovedPhoto as separate confirmed steps)', () => {
+  it("removeMovedPhoto deletes the original only after the destination copy already exists — never fires atomically with the copy", async () => {
+    const root = makeSessionDirWithDestination()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+
+    // Step 1: copy. Source must still have the file at this point — the
+    // "move" is not a single atomic action.
+    await store.copyPhoto(SESSION_NAME, 'IMG_001.jpg', OTHER_SESSION_NAME)
+    const afterCopy = await store.getSession(SESSION_NAME)
+    expect(afterCopy.photoOrder).toContain('IMG_001.jpg')
+
+    // Verify destination write actually landed before doing the destructive step.
+    const destDetail = await store.getSession(OTHER_SESSION_NAME)
+    expect(destDetail.photoOrder).toContain('IMG_001.jpg')
+
+    // Step 2 (separate, explicitly confirmed by the caller): remove the original.
+    await store.removeMovedPhoto(SESSION_NAME, 'IMG_001.jpg')
+
+    const afterMove = await store.getSession(SESSION_NAME)
+    expect(afterMove.photoOrder).toEqual(['IMG_002.jpg', 'IMG_003.jpg'])
+
+    const sourceSessionDir = await root.getDirectoryHandle(SESSION_NAME)
+    const sourceEditsDir = await sourceSessionDir.getDirectoryHandle('Edits')
+    await expect(sourceEditsDir.getFileHandle('IMG_001.jpg')).rejects.toThrow()
+
+    // Destination copy remains intact after the source removal.
+    const destAfter = await store.getSession(OTHER_SESSION_NAME)
+    expect(destAfter.photoOrder).toContain('IMG_001.jpg')
+  })
+
+  it('removeMovedPhoto also drops the sidecar entry, not just the file', async () => {
+    const root = makeSessionDirWithDestination()
+    const store = makeStore(root)
+    await store.getSession(SESSION_NAME)
+    await store.saveEdits(SESSION_NAME, 'IMG_001.jpg', { exposure: 10, contrast: 5 })
+
+    await store.copyPhoto(SESSION_NAME, 'IMG_001.jpg', OTHER_SESSION_NAME)
+    await store.removeMovedPhoto(SESSION_NAME, 'IMG_001.jpg')
+
+    // Re-adding a file of the same name later should not resurrect stale edits.
+    const edits = await store.getEdits(SESSION_NAME, 'IMG_001.jpg')
+    expect(edits).toEqual({ exposure: 0, contrast: 0 })
   })
 })
 
