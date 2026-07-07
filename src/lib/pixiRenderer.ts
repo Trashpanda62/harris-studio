@@ -176,6 +176,20 @@ function buildLutTexture(points: CurvePoint[]): Texture {
   return new Texture({ source })
 }
 
+/** Loads a URL (e.g. a blob: URL from getPhotoBlobUrl) into a real
+ * HTMLImageElement and waits for the browser to fully decode it, so its
+ * naturalWidth/naturalHeight (and anything derived from them) are guaranteed
+ * populated before the caller proceeds. See loadPhoto()'s comment for why
+ * this is required instead of handing the raw URL straight to Texture.from. */
+function loadHtmlImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error(`Failed to load image: ${url}`))
+    img.src = url
+  })
+}
+
 /** One instance manages the PixiJS Application + Sprite + develop Filter for
  * a single open photo. Callers (PhotoEditor.tsx) create one per photo view,
  * call updateEdits() on every slider change, updateToneCurve() only on curve
@@ -321,7 +335,19 @@ export class DevelopRenderer {
 
   /** Loads (or replaces) the photo texture and applies the filter/sprite. */
   async loadPhoto(blobUrl: string): Promise<void> {
-    const texture = await Texture.from(blobUrl)
+    // PixiJS v8's Texture.from(url) is NOT guaranteed to wait for the
+    // underlying image to actually finish loading — for a raw URL string it
+    // can return a texture backed by a still-loading ImageSource, whose
+    // width/height (and internals like `.source`) are 0/undefined until the
+    // browser finishes decoding. Reading dimensions off that texture right
+    // after (line below, and later in fitToPreview/sprite sizing) then
+    // throws "Cannot read properties of undefined (reading 'height')" from
+    // deep inside Pixi's texture/filter internals. Fix: fully load the image
+    // ourselves first (guaranteeing real pixel dimensions), THEN hand the
+    // already-loaded HTMLImageElement to Texture.from — Pixi handles an
+    // already-loaded image source synchronously and correctly.
+    const image = await loadHtmlImage(blobUrl)
+    const texture = Texture.from(image)
 
     if (this.sprite) {
       this.app.stage.removeChild(this.sprite)
