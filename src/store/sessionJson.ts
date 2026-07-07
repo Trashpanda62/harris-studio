@@ -9,6 +9,7 @@ import type { PhotoEdits } from './SessionStore'
 import { defaultHslBands } from '../lib/hslBands'
 import { defaultVignette } from '../lib/vignette'
 import { defaultGrain } from '../lib/noise'
+import { fullFrameCropRect } from '../lib/geometry'
 
 export interface PhotoEntry {
   /** Mirrors SessionStore's PhotoEdits shape 1:1 — see src/store/SessionStore.ts
@@ -66,7 +67,10 @@ export function diffRescan(
  * (S6: vignette.amount=0, grain.amount=0, clarity/texture/sharpen.amount=0 —
  * midpoint/feather/roundness/size/roughness/radius/detail defaults only
  * matter once their paired amount is nonzero, but are seeded at sensible
- * Lightroom-like midpoints rather than 0 so first-touch behavior is sane). */
+ * Lightroom-like midpoints rather than 0 so first-touch behavior is sane).
+ * S7 adds the sibling `transform` block: full-frame crop (uncropped),
+ * rotationDeg=0 (no straighten), no flip, no aspect lock — a completely
+ * untouched photo geometrically. */
 export const DEFAULT_EDITS: PhotoEdits = {
   global: {
     exposure: 0,
@@ -92,5 +96,12 @@ export const DEFAULT_EDITS: PhotoEdits = {
     vignette: defaultVignette(),
     grain: defaultGrain(),
     sharpen: { amount: 0, radius: 50, detail: 50 },
+  },
+  transform: {
+    cropRect: fullFrameCropRect(),
+    rotationDeg: 0,
+    flipH: false,
+    flipV: false,
+    aspectLock: null,
   },
 }

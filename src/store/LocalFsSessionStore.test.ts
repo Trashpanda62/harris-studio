@@ -15,6 +15,7 @@ function makeEdits(overrides: Partial<GlobalEdits>): PhotoEdits {
       ...DEFAULT_EDITS.global,
       ...overrides,
     },
+    transform: { ...DEFAULT_EDITS.transform },
   }
 }
 

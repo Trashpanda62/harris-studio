@@ -125,3 +125,40 @@ describe('DEFAULT_EDITS (S6 Effects-panel defaults)', () => {
     expect(roundTripped).toEqual(DEFAULT_EDITS)
   })
 })
+
+describe('DEFAULT_EDITS (S7 Geometry defaults)', () => {
+  it('has a full-frame (uncropped) crop rect and zero rotation by default', () => {
+    const t = DEFAULT_EDITS.transform
+    expect(t.cropRect).toEqual({ x: 0, y: 0, w: 1, h: 1 })
+    expect(t.rotationDeg).toBe(0)
+    expect(t.flipH).toBe(false)
+    expect(t.flipV).toBe(false)
+    expect(t.aspectLock).toBeNull()
+  })
+
+  it('rotate value round-trips through the sidecar JSON shape unchanged', () => {
+    const edited = {
+      ...DEFAULT_EDITS,
+      transform: { ...DEFAULT_EDITS.transform, rotationDeg: 12.5 },
+    }
+    const roundTripped = JSON.parse(JSON.stringify(edited))
+    expect(roundTripped.transform.rotationDeg).toBe(12.5)
+    expect(roundTripped).toEqual(edited)
+  })
+
+  it('crop rect persists and re-renders correctly on reopen (round-trips through JSON)', () => {
+    const cropRect = { x: 0.1, y: 0.2, w: 0.5, h: 0.4 }
+    const edited = {
+      ...DEFAULT_EDITS,
+      transform: { ...DEFAULT_EDITS.transform, cropRect, aspectLock: '4:5' },
+    }
+    const roundTripped = JSON.parse(JSON.stringify(edited))
+    expect(roundTripped.transform.cropRect).toEqual(cropRect)
+    expect(roundTripped.transform.aspectLock).toBe('4:5')
+  })
+
+  it('still round-trips through JSON.stringify/parse unchanged including S7 fields', () => {
+    const roundTripped = JSON.parse(JSON.stringify(DEFAULT_EDITS))
+    expect(roundTripped).toEqual(DEFAULT_EDITS)
+  })
+})

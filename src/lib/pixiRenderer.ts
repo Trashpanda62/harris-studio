@@ -10,19 +10,34 @@
 //      own distinct filter-chain step per the plan's explicit flag that it's
 //      architecturally different from the rest of the (single-pass)
 //      pipeline.
-// Crop/rotate are intentionally absent (S7).
+//
+// S7 Geometry (rotate/straighten + crop) is applied here as a Sprite
+// TRANSFORM, deliberately kept OUTSIDE the filter chain / GLSL — per the
+// plan's locked decision, crop/rotate are sprite/container math, never
+// shader math:
+//   - rotate: sprite.pivot set to its own center + sprite.rotation (radians)
+//     — rotates the whole photo in place around its center.
+//   - crop: NOT applied by moving/cutting the sprite itself (that would
+//     fight with rotation/fit-to-preview sizing). Instead a semi-transparent
+//     PIXI.Graphics "shade" overlay darkens everything OUTSIDE the
+//     normalized crop rect, matching the standard Lightroom/ACR crop-preview
+//     convention (uncropped pixels still visible, dimmed, so the crop
+//     handles have context to drag against). The actual pixel-level crop is
+//     performed at export time (S9, out of scope here) by only baking the
+//     rect's pixels into the output canvas.
 //
 // Live preview renders at a capped display size while dragging (not the full
 // source resolution) — see PREVIEW_MAX_DIMENSION. Full-res bake is an export
 // (S9) concern, out of scope here.
 
-import { Application, Filter, GlProgram, Sprite, Texture, UniformGroup } from 'pixi.js'
+import { Application, Filter, GlProgram, Graphics, Sprite, Texture, UniformGroup } from 'pixi.js'
 import { BufferImageSource } from 'pixi.js'
 import { DEVELOP_FRAGMENT_SRC, DEVELOP_VERTEX_SRC } from './developShader'
 import { buildToneCurveLut, type CurvePoint } from './toneCurve'
 import { HSL_BAND_CENTER_DEG, HSL_BAND_NAMES } from './hslBands'
 import { ClaritySharpenFilter } from './claritySharpenFilter'
-import type { GlobalEdits } from '../store/SessionStore'
+import { degToRad } from './geometry'
+import type { GlobalEdits, TransformEdits } from '../store/SessionStore'
 
 /** Live preview is capped to this on the long edge while editing. Full 2048px
  * (or source) resolution is reserved for export/1:1 view, not built in S4. */
@@ -178,6 +193,13 @@ export class DevelopRenderer {
   private aspect = 1
   /** Fixed per-instance grain seed — see randomGrainSeed() doc. */
   private grainSeed: number
+  /** S7: current rotate/crop transform state, so fitToPreview()/resizing can
+   * re-apply it without the caller having to re-push it on every reflow. */
+  private transform: TransformEdits
+  /** S7: darkens everything outside the crop rect (Lightroom-style
+   * crop-preview shading) — a plain PIXI.Graphics redrawn on every
+   * updateTransform()/resize, never part of the shader filter chain. */
+  private cropOverlay: Graphics
 
   private constructor(
     app: Application,
@@ -186,6 +208,8 @@ export class DevelopRenderer {
     uniformGroup: DevelopUniformGroup,
     lutTexture: Texture,
     grainSeed: number,
+    initialTransform: TransformEdits,
+    cropOverlay: Graphics,
   ) {
     this.app = app
     this.filter = filter
@@ -193,9 +217,15 @@ export class DevelopRenderer {
     this.uniformGroup = uniformGroup
     this.lutTexture = lutTexture
     this.grainSeed = grainSeed
+    this.transform = initialTransform
+    this.cropOverlay = cropOverlay
   }
 
-  static async create(container: HTMLElement, initialEdits: GlobalEdits): Promise<DevelopRenderer> {
+  static async create(
+    container: HTMLElement,
+    initialEdits: GlobalEdits,
+    initialTransform: TransformEdits,
+  ): Promise<DevelopRenderer> {
     const app = new Application()
     await app.init({
       backgroundAlpha: 0,
@@ -271,7 +301,22 @@ export class DevelopRenderer {
       sharpen: initialEdits.sharpen,
     })
 
-    return new DevelopRenderer(app, filter, claritySharpenFilter, uniformGroup, lutTexture, grainSeed)
+    // S7: crop-shade overlay, added ABOVE the sprite in the stage but with
+    // no filters of its own — plain 2D shapes, unaffected by the develop
+    // shader/clarity-sharpen filter chain.
+    const cropOverlay = new Graphics()
+    app.stage.addChild(cropOverlay)
+
+    return new DevelopRenderer(
+      app,
+      filter,
+      claritySharpenFilter,
+      uniformGroup,
+      lutTexture,
+      grainSeed,
+      initialTransform,
+      cropOverlay,
+    )
   }
 
   /** Loads (or replaces) the photo texture and applies the filter/sprite. */
@@ -290,15 +335,21 @@ export class DevelopRenderer {
     // Filter chain: develop shader (Light/Color/tone-curve/vignette/grain)
     // first, then the 2-pass clarity/texture/sharpen filter — see this
     // file's header comment for why the latter is a separate filter step.
+    // S7 rotate is applied as sprite.rotation (below), NOT a filter.
     sprite.filters = [this.filter, this.claritySharpenFilter]
-    this.app.stage.addChild(sprite)
+    // Rotate around the sprite's own center, not the canvas's top-left.
+    sprite.anchor.set(0.5, 0.5)
+    // Insert below the crop overlay so the shading always renders on top.
+    this.app.stage.addChildAt(sprite, 0)
     this.sprite = sprite
 
     this.fitToPreview(texture.width, texture.height)
   }
 
   /** Resizes the canvas to fit the photo within PREVIEW_MAX_DIMENSION on the
-   * long edge, preserving aspect ratio — live-preview sizing, not full-res. */
+   * long edge, preserving aspect ratio — live-preview sizing, not full-res.
+   * Re-applies the current rotate/crop transform afterward since resize
+   * changes the canvas dimensions the crop overlay is drawn against. */
   private fitToPreview(sourceWidth: number, sourceHeight: number): void {
     const scale = Math.min(1, PREVIEW_MAX_DIMENSION / Math.max(sourceWidth, sourceHeight))
     const width = Math.max(1, Math.round(sourceWidth * scale))
@@ -307,7 +358,73 @@ export class DevelopRenderer {
     if (this.sprite) {
       this.sprite.width = width
       this.sprite.height = height
+      // anchor=0.5,0.5 means position is the CENTER of the sprite, not its
+      // top-left — center it in the (possibly non-square) canvas.
+      this.sprite.position.set(width / 2, height / 2)
     }
+    this.applyTransform()
+  }
+
+  /** S7: re-applies the current rotate/crop transform to the sprite + crop
+   * overlay. Called on every updateTransform() and after every resize
+   * (fitToPreview), since both rotation and the crop overlay's shading
+   * depend on the canvas's current pixel dimensions. */
+  private applyTransform(): void {
+    if (this.sprite) {
+      this.sprite.rotation = degToRad(this.transform.rotationDeg)
+      this.sprite.scale.x = Math.abs(this.sprite.scale.x) * (this.transform.flipH ? -1 : 1)
+      this.sprite.scale.y = Math.abs(this.sprite.scale.y) * (this.transform.flipV ? -1 : 1)
+    }
+    this.redrawCropOverlay()
+  }
+
+  /** Draws the Lightroom-style crop-preview shading: a semi-transparent dark
+   * rectangle covering the full canvas, with the normalized crop rect's
+   * region punched out (left uncovered) so cropped-away pixels are visibly
+   * dimmed while the kept region reads at full brightness. No-ops (draws
+   * nothing) for a full-frame crop rect, so an unedited photo shows no
+   * overlay at all. */
+  private redrawCropOverlay(): void {
+    const { width, height } = this.app.renderer
+    this.cropOverlay.clear()
+    const rect = this.transform.cropRect
+    const isFullFrame = rect.x <= 0 && rect.y <= 0 && rect.w >= 1 && rect.h >= 1
+    if (isFullFrame || width <= 0 || height <= 0) return
+
+    const rx = rect.x * width
+    const ry = rect.y * height
+    const rw = rect.w * width
+    const rh = rect.h * height
+    const SHADE_ALPHA = 0.55
+
+    // Four rectangles covering everything OUTSIDE [rx,ry,rw,rh] — simpler
+    // and more broadly supported across renderer backends than an
+    // even-odd/hole-punch fill rule.
+    this.cropOverlay.rect(0, 0, width, ry).fill({ color: 0x000000, alpha: SHADE_ALPHA }) // top
+    this.cropOverlay
+      .rect(0, ry + rh, width, Math.max(0, height - (ry + rh)))
+      .fill({ color: 0x000000, alpha: SHADE_ALPHA }) // bottom
+    this.cropOverlay.rect(0, ry, rx, rh).fill({ color: 0x000000, alpha: SHADE_ALPHA }) // left
+    this.cropOverlay
+      .rect(rx + rw, ry, Math.max(0, width - (rx + rw)), rh)
+      .fill({ color: 0x000000, alpha: SHADE_ALPHA }) // right
+  }
+
+  /** Push a new rotate/crop transform — call on every straighten-slider drag
+   * tick and every crop-handle drag tick (cheap: sprite.rotation write +
+   * redrawing a handful of Graphics rects, no shader/GPU-texture work). */
+  updateTransform(transform: TransformEdits): void {
+    this.transform = transform
+    this.applyTransform()
+  }
+
+  /** Pixel aspect ratio (width/height) of the currently-loaded photo — used
+   * by the Geometry panel's crop-ratio-preset math (centeredCropForRatio),
+   * which needs the source image's own pixel aspect to convert a
+   * "real-world" ratio preset (e.g. 1:1) into the correct normalized crop
+   * rect. Defaults to 1 (square) before any photo is loaded. */
+  getImageAspect(): number {
+    return this.aspect
   }
 
   /** Cheap per-frame update — call on every slider drag tick. Does NOT touch

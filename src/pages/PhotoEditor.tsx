@@ -4,12 +4,14 @@ import { sessionStore } from '../store/storeInstance'
 import { debounce } from '../lib/debounce'
 import { DevelopRenderer } from '../lib/pixiRenderer'
 import { ToneCurveEditor } from '../components/ToneCurveEditor'
-import type { GlobalEdits, HslBandAdjustment, PhotoEdits } from '../store/SessionStore'
+import type { GlobalEdits, HslBandAdjustment, PhotoEdits, TransformEdits } from '../store/SessionStore'
 import type { CurvePoint } from '../lib/toneCurve'
 import { DEFAULT_EDITS } from '../store/sessionJson'
 import type { HslBandName } from '../lib/hslBands'
 import { ColorPanel } from '../components/ColorPanel'
 import { EffectsPanel } from '../components/EffectsPanel'
+import { GeometryPanel } from '../components/GeometryPanel'
+import { CropOverlay } from '../components/CropOverlay'
 
 // S4: real shader-based Light panel (PixiJS + custom GLSL develop shader —
 // see src/lib/pixiRenderer.ts + src/lib/developShader.ts for the pipeline).
@@ -18,7 +20,10 @@ import { EffectsPanel } from '../components/EffectsPanel'
 // shader (see colorShader.ts). S6 adds the Effects panel (EffectsPanel
 // component) — vignette/grain spliced into the same develop shader (see
 // effectsShader.ts), clarity/texture/sharpen via a separate 2-pass filter
-// (see claritySharpenFilter.ts).
+// (see claritySharpenFilter.ts). S7 adds the Geometry panel (rotate/
+// straighten + crop) — GeometryPanel + CropOverlay components, applied as a
+// Sprite/Container TRANSFORM in pixiRenderer.ts, entirely separate from the
+// GLSL develop pipeline (see that file's header comment).
 
 // Reuse the one canonical identity edit-state (sessionJson.ts) instead of
 // duplicating field-by-field defaults here.
@@ -47,14 +52,15 @@ export function PhotoEditor() {
   const rendererRef = useRef<DevelopRenderer | null>(null)
 
   const [edits, setEdits] = useState<GlobalEdits>(DEFAULT_GLOBAL_EDITS)
+  const [transform, setTransform] = useState<TransformEdits>(DEFAULT_EDITS.transform)
+  const [imageAspect, setImageAspect] = useState(1)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const debouncedSave = useMemo(
     () =>
-      debounce((toSave: GlobalEdits) => {
-        const payload: PhotoEdits = { global: toSave }
-        sessionStore.saveEdits(sessionName, filename, payload).catch((err) => {
+      debounce((toSave: PhotoEdits) => {
+        sessionStore.saveEdits(sessionName, filename, toSave).catch((err) => {
           setError(err instanceof Error ? err.message : String(err))
         })
       }, 500),
@@ -78,10 +84,11 @@ export function PhotoEditor() {
         if (cancelled) return
 
         const initialGlobal = savedEdits.global
+        const initialTransform = savedEdits.transform
         const container = canvasContainerRef.current
         if (!container) return
 
-        renderer = await DevelopRenderer.create(container, initialGlobal)
+        renderer = await DevelopRenderer.create(container, initialGlobal, initialTransform)
         if (cancelled) {
           renderer.destroy()
           return
@@ -94,6 +101,8 @@ export function PhotoEditor() {
 
         rendererRef.current = renderer
         setEdits(initialGlobal)
+        setTransform(initialTransform)
+        setImageAspect(renderer.getImageAspect())
         setLoading(false)
       } catch (err) {
         if (!cancelled) {
@@ -114,7 +123,7 @@ export function PhotoEditor() {
   const applyEdits = (next: GlobalEdits) => {
     setEdits(next)
     rendererRef.current?.updateEdits(next)
-    debouncedSave(next)
+    debouncedSave({ global: next, transform })
   }
 
   const handleSliderChange = (key: LightSliderKey, value: number) => {
@@ -135,7 +144,7 @@ export function PhotoEditor() {
     const next = { ...edits, toneCurve: points }
     setEdits(next)
     rendererRef.current?.updateToneCurve(points)
-    debouncedSave(next)
+    debouncedSave({ global: next, transform })
   }
 
   // S5 Color panel: a single "patch" applier so ColorPanel doesn't need to
@@ -156,6 +165,38 @@ export function PhotoEditor() {
     applyEdits({ ...edits, ...patch })
   }
 
+  // S7 Geometry panel: cheap live-update on every drag tick (rotate slider,
+  // crop-handle drag) — pushes the sprite/container transform + local state,
+  // but does NOT save (matches handleCurveChange's split from
+  // handleCurveRelease — geometry drags are just as chatty as curve drags).
+  const handleTransformChange = (patch: Partial<TransformEdits>) => {
+    setTransform((prev) => {
+      const next = { ...prev, ...patch }
+      rendererRef.current?.updateTransform(next)
+      return next
+    })
+  }
+
+  // Fires once on drag release (rotate slider mouseup/keyup, crop-handle
+  // pointerup) — the trigger for the debounced sidecar save, same
+  // convention as handleCurveRelease.
+  const handleTransformRelease = (patch: Partial<TransformEdits>) => {
+    setTransform((prev) => {
+      const next = { ...prev, ...patch }
+      rendererRef.current?.updateTransform(next)
+      debouncedSave({ global: edits, transform: next })
+      return next
+    })
+  }
+
+  // The crop overlay's locked aspect ratio needs to be expressed in
+  // normalized image-space (rect.w/rect.h terms), not the "real-world" ratio
+  // CROP_RATIO_PRESETS uses — derive it from the CURRENT rect whenever a
+  // preset is locked, so free-dragging a handle after picking "1:1" keeps
+  // that exact ratio rather than re-deriving it from the label.
+  const lockedAspectRatio =
+    transform.aspectLock && transform.cropRect.h > 0 ? transform.cropRect.w / transform.cropRect.h : null
+
   return (
     <div style={{ padding: 24 }}>
       <p>
@@ -165,19 +206,35 @@ export function PhotoEditor() {
       {error && <p style={{ color: '#c0392b' }}>{error}</p>}
       {loading && <p>Loading photo…</p>}
       <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-        <div
-          ref={canvasContainerRef}
-          style={{
-            maxWidth: '100%',
-            width: 640,
-            minHeight: 400,
-            background: '#000',
-            borderRadius: 4,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        />
+        <div style={{ position: 'relative', width: 640, maxWidth: '100%' }}>
+          <div
+            ref={canvasContainerRef}
+            style={{
+              maxWidth: '100%',
+              width: 640,
+              minHeight: 400,
+              background: '#000',
+              borderRadius: 4,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          />
+          {/* S7 crop free-drag rectangle — a plain DOM overlay stacked on
+              top of the PixiJS canvas (see CropOverlay.tsx header comment
+              for why it's DOM rather than WebGL hit-testing). Positioned to
+              exactly cover the canvas container above. */}
+          <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+            <div style={{ position: 'absolute', inset: 0, pointerEvents: 'auto' }}>
+              <CropOverlay
+                transform={transform}
+                onChange={(cropRect) => handleTransformChange({ cropRect })}
+                onRelease={(cropRect) => handleTransformRelease({ cropRect })}
+                lockedAspectRatio={lockedAspectRatio}
+              />
+            </div>
+          </div>
+        </div>
         <div style={{ minWidth: 260 }}>
           <h2 style={{ fontSize: 16, marginBottom: 12 }}>Light</h2>
           {SLIDER_CONTROLS.map(({ key, label }) => (
@@ -205,6 +262,14 @@ export function PhotoEditor() {
           </div>
           <div style={{ marginTop: 24 }}>
             <EffectsPanel edits={edits} onChange={handleEffectsChange} />
+          </div>
+          <div style={{ marginTop: 24 }}>
+            <GeometryPanel
+              transform={transform}
+              imageAspect={imageAspect}
+              onChange={handleTransformChange}
+              onRelease={handleTransformRelease}
+            />
           </div>
         </div>
       </div>

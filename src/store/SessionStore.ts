@@ -178,16 +178,46 @@ export interface GlobalEdits {
    * claritySharpenFilter.ts. */
   sharpen: SharpenSettings
 
-  // --- Reserved for S7 (Geometry) — TYPE ONLY, no shader logic yet ---
-  rotate?: number
-  crop?: { x: number; y: number; width: number; height: number }
+  // S7 Geometry lives in the sibling `transform` block below, NOT here —
+  // rotate/crop are a Sprite/Container transform applied outside the GLSL
+  // develop pipeline, so they were deliberately kept off GlobalEdits (the
+  // shader-uniform-mirroring block) rather than reserved fields on it.
 }
 
-/** Top-level shape of a photo's persisted edit-state. Currently just the
- * `global` develop-panel block; later slices (presets, local adjustments)
- * add sibling keys here additively. */
+/** S7 Geometry: crop/rotate, applied as a Sprite/Container transform — NOT
+ * shader math (see src/lib/pixiRenderer.ts + src/lib/geometry.ts for the
+ * pure math this mirrors). Kept as its own top-level `PhotoEdits.transform`
+ * block, sibling to `global`, since it's a different kind of edit entirely
+ * (geometry, not color/tone) and the plan's locked schema calls it out as
+ * `transform: {cropRect, rotationDeg, flipH?, flipV?, aspectLock}`. */
+export interface TransformEdits {
+  /** Crop rectangle normalized 0..1 against the ORIGINAL image dimensions
+   * (not pixel coords, not display size) — see CropRect in geometry.ts.
+   * Full-frame (uncropped) = {x:0,y:0,w:1,h:1}. */
+  cropRect: { x: number; y: number; w: number; h: number }
+  /** Free-angle straighten, in degrees, clamped to
+   * [ROTATE_MIN_DEG, ROTATE_MAX_DEG] (see geometry.ts) plus any 90-degree
+   * quick-rotate increments already folded in by rotateBy90(). Applied as
+   * the sprite/container's rotation transform, never shader math. */
+  rotationDeg: number
+  /** Horizontal flip. Optional/simple stub per the plan (rotate+crop are
+   * the two core asks) — a plain boolean toggle, sprite.scale.x sign flip. */
+  flipH?: boolean
+  /** Vertical flip — sprite.scale.y sign flip. */
+  flipV?: boolean
+  /** Name of the currently-locked crop ratio preset (see CROP_RATIO_PRESETS
+   * in geometry.ts), or null when unlocked ("Free" — independent
+   * width/height handle dragging). */
+  aspectLock: string | null
+}
+
+/** Top-level shape of a photo's persisted edit-state: the `global`
+ * develop-panel block (S4-S6) plus the `transform` Geometry block (S7).
+ * Later slices (presets, local adjustments) add sibling keys here
+ * additively. */
 export interface PhotoEdits {
   global: GlobalEdits
+  transform: TransformEdits
 }
 
 export interface SessionStore {
