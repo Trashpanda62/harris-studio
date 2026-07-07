@@ -6,6 +6,7 @@
 // Later slices (appliedPresetName, etc.) extend this shape additively.
 
 import type { PhotoEdits } from './SessionStore'
+import { defaultHslBands } from '../lib/hslBands'
 
 export interface PhotoEntry {
   /** Mirrors SessionStore's PhotoEdits shape 1:1 — see src/store/SessionStore.ts
@@ -58,7 +59,8 @@ export function diffRescan(
 }
 
 /** Identity edit-state: every Light-panel slider at 0, tone curve = the
- * straight (0,0)->(255,255) line (no-op LUT). */
+ * straight (0,0)->(255,255) line (no-op LUT), every Color-panel control at
+ * its no-op default (S5). */
 export const DEFAULT_EDITS: PhotoEdits = {
   global: {
     exposure: 0,
@@ -71,5 +73,13 @@ export const DEFAULT_EDITS: PhotoEdits = {
       [0, 0],
       [255, 255],
     ],
+    temp: 0,
+    tint: 0,
+    vibrance: 0,
+    saturation: 0,
+    hsl: defaultHslBands(),
+    splitTone: { shadowHue: 0, shadowSat: 0, highlightHue: 0, highlightSat: 0, balance: 0 },
+    blackAndWhite: false,
+    bwMix: { r: 0.3, g: 0.59, b: 0.11 },
   },
 }

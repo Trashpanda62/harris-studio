@@ -38,16 +38,37 @@ export interface RescanResult {
   missing: string[]
 }
 
+/** One 8-band HSL band's hue/saturation/luminance adjustment, all -100..100.
+ * See src/lib/hslBands.ts for the hue-distance-weighting math and
+ * src/lib/colorShader.ts for the shader-side application. */
+export interface HslBandAdjustment {
+  hue: number
+  saturation: number
+  luminance: number
+}
+
+/** Split-tone: shadow/highlight hue (0..360deg) + sat (0..100) + a balance
+ * slider (-100..100) shifting the shadow/highlight luminance crossover. */
+export interface SplitToneSettings {
+  shadowHue: number
+  shadowSat: number
+  highlightHue: number
+  highlightSat: number
+  balance: number
+}
+
 /**
- * Global develop-panel edit state for one photo. S4 introduces the `global`
+ * Global develop-panel edit state for one photo. S4 introduced the `global`
  * nesting (matching the plan's `global.exposure...toneCurve` schema
- * language) and implements the Light-panel controls for real, in a GLSL
- * shader (see src/lib/pixiRenderer.ts). Reserved keys for later slices are
- * typed now (so the sidecar shape is stable going forward) but have NO
- * shader implementation yet — do not wire them up before their slice.
+ * language) and implemented the Light-panel controls in a GLSL shader (see
+ * src/lib/pixiRenderer.ts). S5 (this slice) implements the Color panel for
+ * real (see src/lib/colorShader.ts) — temp/tint/vibrance/saturation/8-band
+ * HSL/split-tone/B&W are now real fields with shader logic, not
+ * reserved-but-unused placeholders. Reserved keys for S6/S7 remain
+ * type-only until their slice.
  */
 export interface GlobalEdits {
-  // --- S4: Light panel (implemented in the shader this slice) ---
+  // --- S4: Light panel ---
   /** -100..100. Multiplicative exposure gain — see pixiRenderer.ts uExposure doc. */
   exposure: number
   /** -100..100. Contrast pivoted around mid-gray — see uContrast doc. */
@@ -65,16 +86,27 @@ export interface GlobalEdits {
    * (src/lib/toneCurve.ts) on point-release, not every drag frame. */
   toneCurve: CurvePoint[]
 
-  // --- Reserved for S5 (Color panel) — TYPE ONLY, no shader logic yet ---
-  temp?: number
-  tint?: number
-  vibrance?: number
-  saturation?: number
-  /** 8-band HSL adjustments, keyed by band name (red/orange/yellow/green/
-   * aqua/blue/purple/magenta), each {hue, saturation, luminance}. */
-  hsl?: Record<string, { hue: number; saturation: number; luminance: number }>
-  splitTone?: { shadowHue: number; shadowSat: number; highlightHue: number; highlightSat: number; balance: number }
-  blackAndWhite?: boolean
+  // --- S5: Color panel (implemented in the shader this slice) ---
+  /** -100..100. Channel bias applied pre-saturation — see colorShader.ts uTemp doc. */
+  temp: number
+  /** -100..100. Channel bias applied pre-saturation — see colorShader.ts uTint doc. */
+  tint: number
+  /** -100..100. Saturation boost weighted inversely by existing saturation +
+   * skin-tone hue protection — see colorShader.ts uVibrance doc. */
+  vibrance: number
+  /** -100..100. Uniform HSL saturation scale — see colorShader.ts uSaturation doc. */
+  saturation: number
+  /** 8-band HSL adjustments, keyed by band name (see HSL_BAND_NAMES in
+   * hslBands.ts: red/orange/yellow/green/aqua/blue/purple/magenta). */
+  hsl: Record<string, HslBandAdjustment>
+  splitTone: SplitToneSettings
+  /** Final desaturation step (last in the Color-panel pipeline, before
+   * grain/vignette in the eventual full export order). */
+  blackAndWhite: boolean
+  /** Channel-mix weights used for the B&W grayscale conversion when
+   * blackAndWhite is true. Default ~Rec.709-ish (0.3/0.59/0.11) rather than
+   * an even 1/3 split, so the default B&W look matches perceptual luminance. */
+  bwMix: { r: number; g: number; b: number }
 
   // --- Reserved for S6 (Effects panel) — TYPE ONLY, no shader logic yet ---
   clarity?: number

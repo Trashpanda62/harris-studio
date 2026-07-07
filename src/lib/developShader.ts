@@ -1,14 +1,28 @@
-// The S4 "develop" fragment shader — the Light-panel pipeline, built in the
-// three groups the plan specifies, in this exact order:
-//   (a) exposure + contrast
-//   (b) highlights + shadows + whites + blacks
-//   (c) tone curve (256x1 LUT texture)
+// The develop fragment shader — the Light-panel pipeline (S4) plus the Color
+// panel (S5), in this exact order:
+//   (a) exposure + contrast                          [S4]
+//   (b) highlights + shadows + whites + blacks        [S4]
+//   (c) Color panel: temp/tint -> vibrance ->          [S5, see colorShader.ts
+//       saturation -> 8-band HSL -> split-tone -> B&W   for the full pipeline
+//       (B&W last)                                      + per-uniform math]
+//   (d) tone curve (256x1 LUT texture)                [S4]
 // Crop/rotate are NOT here (S7, sprite/container transform instead).
-// Color (S5) and effects (S6) are NOT here — this is the Light panel only.
+// Effects (S6) are NOT here yet.
 //
-// Every uniform's formula is documented immediately above its usage below so
-// the math can be hand-verified without running a browser (no real WebGL in
-// this environment's test runner).
+// Note on ordering vs the plan's eventual EXPORT bake order (tone -> color ->
+// detail -> vignette/grain -> crop/rotate -> B&W-last): the LIVE PREVIEW
+// shader here runs Light -> Color -> tone-curve because the tone curve is a
+// final contrast-shaping LUT that's clearest to reason about as the very
+// last per-pixel op before output, and the plan explicitly calls out B&W as
+// "the final desaturation step before grain/vignette" — satisfied here since
+// B&W is the last operation INSIDE applyColorPanel, before the LUT stage.
+//
+// Every uniform's formula is documented immediately above its usage below (or
+// in colorShader.ts for the Color-panel block) so the math can be
+// hand-verified without running a browser (no real WebGL in this
+// environment's test runner).
+
+import { COLOR_FUNCTIONS_SRC } from './colorShader'
 
 export const DEVELOP_VERTEX_SRC = `
   in vec2 aPosition;
@@ -59,11 +73,32 @@ export const DEVELOP_FRAGMENT_SRC = `
   uniform float uWhites;      // -100..100
   uniform float uBlacks;      // -100..100
 
+  // ---- S5 Color-panel uniforms (see colorShader.ts for full doc) ----
+  uniform float uTemp;             // -100..100
+  uniform float uTint;             // -100..100
+  uniform float uVibrance;         // -100..100
+  uniform float uSaturation;       // -100..100
+  uniform float uHslBandCenters[8]; // degrees, fixed per band (0,45,...,315)
+  uniform float uHslHue[8];         // -100..100 per band
+  uniform float uHslSat[8];         // -100..100 per band
+  uniform float uHslLum[8];         // -100..100 per band
+  uniform float uSplitShadowHue;    // 0..360
+  uniform float uSplitShadowSat;    // 0..100
+  uniform float uSplitHighlightHue; // 0..360
+  uniform float uSplitHighlightSat; // 0..100
+  uniform float uSplitBalance;      // -100..100
+  uniform float uBlackAndWhite;     // 0.0 or 1.0
+  uniform float uMixR;              // channel-mix weight, default ~0.333
+  uniform float uMixG;
+  uniform float uMixB;
+
   // Rec. 709 luma weights — standard perceptual luminance approximation,
   // used to weight the highlights/shadows curves below.
   float luminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
   }
+
+  ${COLOR_FUNCTIONS_SRC}
 
   void main(void) {
     vec4 texColor = texture(uTexture, vTextureCoord);
@@ -118,7 +153,12 @@ export const DEVELOP_FRAGMENT_SRC = `
 
     color = clamp(color, 0.0, 1.0);
 
-    // (c) TONE CURVE — sample the 256x1 LUT texture, identically per
+    // (c) COLOR PANEL (S5) — temp/tint -> vibrance -> saturation -> 8-band
+    // HSL -> split-tone -> B&W (last). See colorShader.ts for the full
+    // per-uniform math writeup.
+    color = applyColorPanel(color);
+
+    // (d) TONE CURVE — sample the 256x1 LUT texture, identically per
     // RGB channel (per-channel curves are an optional S4 extension the plan
     // allows skipping; not built here — see PhotoEditor.tsx doc comment).
     //   output.r = lut(color.r), output.g = lut(color.g), output.b = lut(color.b)

@@ -2,22 +2,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { LocalFsSessionStore } from './LocalFsSessionStore'
 import { MockDirectoryHandle, MockFileHandle } from '../test/mockFs'
 import type { GlobalEdits, PhotoEdits } from './SessionStore'
-import { DEFAULT_TONE_CURVE } from '../lib/toneCurve'
+import { DEFAULT_EDITS } from './sessionJson'
 
 /** Test helper: builds a full PhotoEdits (S4's nested {global:...} shape)
  * from just the exposure/contrast values these S1-S3 tests care about,
- * defaulting every other Light-panel field to identity. Keeps the
- * pre-existing tests focused on what they're actually asserting. */
+ * defaulting every other field (Light + Color panel) to identity via the
+ * canonical DEFAULT_EDITS. Keeps the pre-existing tests focused on what
+ * they're actually asserting. */
 function makeEdits(overrides: Partial<GlobalEdits>): PhotoEdits {
   return {
     global: {
-      exposure: 0,
-      contrast: 0,
-      highlights: 0,
-      shadows: 0,
-      whites: 0,
-      blacks: 0,
-      toneCurve: DEFAULT_TONE_CURVE,
+      ...DEFAULT_EDITS.global,
       ...overrides,
     },
   }

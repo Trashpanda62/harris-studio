@@ -11,11 +11,16 @@ import { Application, Filter, GlProgram, Sprite, Texture, UniformGroup } from 'p
 import { BufferImageSource } from 'pixi.js'
 import { DEVELOP_FRAGMENT_SRC, DEVELOP_VERTEX_SRC } from './developShader'
 import { buildToneCurveLut, type CurvePoint } from './toneCurve'
+import { HSL_BAND_CENTER_DEG, HSL_BAND_NAMES } from './hslBands'
 import type { GlobalEdits } from '../store/SessionStore'
 
 /** Live preview is capped to this on the long edge while editing. Full 2048px
  * (or source) resolution is reserved for export/1:1 view, not built in S4. */
 export const PREVIEW_MAX_DIMENSION = 1024
+
+/** Band centers in HSL_BAND_NAMES order — passed to the shader's
+ * uHslBandCenters[8] uniform once at creation (fixed, never changes). */
+const HSL_BAND_CENTERS_ARRAY: number[] = HSL_BAND_NAMES.map((band) => HSL_BAND_CENTER_DEG[band])
 
 export interface DevelopUniforms {
   uExposure: number
@@ -24,6 +29,22 @@ export interface DevelopUniforms {
   uShadows: number
   uWhites: number
   uBlacks: number
+  uTemp: number
+  uTint: number
+  uVibrance: number
+  uSaturation: number
+  uHslHue: number[]
+  uHslSat: number[]
+  uHslLum: number[]
+  uSplitShadowHue: number
+  uSplitShadowSat: number
+  uSplitHighlightHue: number
+  uSplitHighlightSat: number
+  uSplitBalance: number
+  uBlackAndWhite: number
+  uMixR: number
+  uMixG: number
+  uMixB: number
 }
 
 function editsToUniforms(edits: GlobalEdits): DevelopUniforms {
@@ -34,6 +55,22 @@ function editsToUniforms(edits: GlobalEdits): DevelopUniforms {
     uShadows: edits.shadows,
     uWhites: edits.whites,
     uBlacks: edits.blacks,
+    uTemp: edits.temp,
+    uTint: edits.tint,
+    uVibrance: edits.vibrance,
+    uSaturation: edits.saturation,
+    uHslHue: HSL_BAND_NAMES.map((band) => edits.hsl[band]?.hue ?? 0),
+    uHslSat: HSL_BAND_NAMES.map((band) => edits.hsl[band]?.saturation ?? 0),
+    uHslLum: HSL_BAND_NAMES.map((band) => edits.hsl[band]?.luminance ?? 0),
+    uSplitShadowHue: edits.splitTone.shadowHue,
+    uSplitShadowSat: edits.splitTone.shadowSat,
+    uSplitHighlightHue: edits.splitTone.highlightHue,
+    uSplitHighlightSat: edits.splitTone.highlightSat,
+    uSplitBalance: edits.splitTone.balance,
+    uBlackAndWhite: edits.blackAndWhite ? 1 : 0,
+    uMixR: edits.bwMix.r,
+    uMixG: edits.bwMix.g,
+    uMixB: edits.bwMix.b,
   }
 }
 
@@ -44,6 +81,23 @@ type DevelopUniformGroup = UniformGroup<{
   uShadows: { value: number; type: 'f32' }
   uWhites: { value: number; type: 'f32' }
   uBlacks: { value: number; type: 'f32' }
+  uTemp: { value: number; type: 'f32' }
+  uTint: { value: number; type: 'f32' }
+  uVibrance: { value: number; type: 'f32' }
+  uSaturation: { value: number; type: 'f32' }
+  uHslBandCenters: { value: number[]; type: 'f32'; size: number }
+  uHslHue: { value: number[]; type: 'f32'; size: number }
+  uHslSat: { value: number[]; type: 'f32'; size: number }
+  uHslLum: { value: number[]; type: 'f32'; size: number }
+  uSplitShadowHue: { value: number; type: 'f32' }
+  uSplitShadowSat: { value: number; type: 'f32' }
+  uSplitHighlightHue: { value: number; type: 'f32' }
+  uSplitHighlightSat: { value: number; type: 'f32' }
+  uSplitBalance: { value: number; type: 'f32' }
+  uBlackAndWhite: { value: number; type: 'f32' }
+  uMixR: { value: number; type: 'f32' }
+  uMixG: { value: number; type: 'f32' }
+  uMixB: { value: number; type: 'f32' }
 }>
 
 /** Builds a fresh r8unorm 256x1 PIXI.Texture from tone-curve control points. */
@@ -100,15 +154,35 @@ export class DevelopRenderer {
 
     const lutTexture = buildLutTexture(initialEdits.toneCurve)
 
-    // Explicit {value,type} shape (f32 for every Light-panel slider) so the
-    // GL program's uniform types are unambiguous.
+    const initialUniforms = editsToUniforms(initialEdits)
+
+    // Explicit {value,type} shape (f32 for every Light-panel slider, f32[8]
+    // arrays for the 8 HSL bands) so the GL program's uniform types are
+    // unambiguous.
     const uniformGroup = new UniformGroup({
-      uExposure: { value: initialEdits.exposure, type: 'f32' },
-      uContrast: { value: initialEdits.contrast, type: 'f32' },
-      uHighlights: { value: initialEdits.highlights, type: 'f32' },
-      uShadows: { value: initialEdits.shadows, type: 'f32' },
-      uWhites: { value: initialEdits.whites, type: 'f32' },
-      uBlacks: { value: initialEdits.blacks, type: 'f32' },
+      uExposure: { value: initialUniforms.uExposure, type: 'f32' },
+      uContrast: { value: initialUniforms.uContrast, type: 'f32' },
+      uHighlights: { value: initialUniforms.uHighlights, type: 'f32' },
+      uShadows: { value: initialUniforms.uShadows, type: 'f32' },
+      uWhites: { value: initialUniforms.uWhites, type: 'f32' },
+      uBlacks: { value: initialUniforms.uBlacks, type: 'f32' },
+      uTemp: { value: initialUniforms.uTemp, type: 'f32' },
+      uTint: { value: initialUniforms.uTint, type: 'f32' },
+      uVibrance: { value: initialUniforms.uVibrance, type: 'f32' },
+      uSaturation: { value: initialUniforms.uSaturation, type: 'f32' },
+      uHslBandCenters: { value: HSL_BAND_CENTERS_ARRAY, type: 'f32', size: 8 },
+      uHslHue: { value: initialUniforms.uHslHue, type: 'f32', size: 8 },
+      uHslSat: { value: initialUniforms.uHslSat, type: 'f32', size: 8 },
+      uHslLum: { value: initialUniforms.uHslLum, type: 'f32', size: 8 },
+      uSplitShadowHue: { value: initialUniforms.uSplitShadowHue, type: 'f32' },
+      uSplitShadowSat: { value: initialUniforms.uSplitShadowSat, type: 'f32' },
+      uSplitHighlightHue: { value: initialUniforms.uSplitHighlightHue, type: 'f32' },
+      uSplitHighlightSat: { value: initialUniforms.uSplitHighlightSat, type: 'f32' },
+      uSplitBalance: { value: initialUniforms.uSplitBalance, type: 'f32' },
+      uBlackAndWhite: { value: initialUniforms.uBlackAndWhite, type: 'f32' },
+      uMixR: { value: initialUniforms.uMixR, type: 'f32' },
+      uMixG: { value: initialUniforms.uMixG, type: 'f32' },
+      uMixB: { value: initialUniforms.uMixB, type: 'f32' },
     })
 
     const filter = new Filter({
@@ -153,7 +227,8 @@ export class DevelopRenderer {
   }
 
   /** Cheap per-frame update — call on every slider drag tick. Does NOT touch
-   * the tone-curve LUT (see updateToneCurve). */
+   * the tone-curve LUT (see updateToneCurve). Covers both the Light-panel
+   * (S4) and Color-panel (S5) uniforms. */
   updateEdits(edits: GlobalEdits): void {
     const u = editsToUniforms(edits)
     const uniforms = this.uniformGroup.uniforms
@@ -163,6 +238,22 @@ export class DevelopRenderer {
     uniforms.uShadows = u.uShadows
     uniforms.uWhites = u.uWhites
     uniforms.uBlacks = u.uBlacks
+    uniforms.uTemp = u.uTemp
+    uniforms.uTint = u.uTint
+    uniforms.uVibrance = u.uVibrance
+    uniforms.uSaturation = u.uSaturation
+    uniforms.uHslHue = u.uHslHue
+    uniforms.uHslSat = u.uHslSat
+    uniforms.uHslLum = u.uHslLum
+    uniforms.uSplitShadowHue = u.uSplitShadowHue
+    uniforms.uSplitShadowSat = u.uSplitShadowSat
+    uniforms.uSplitHighlightHue = u.uSplitHighlightHue
+    uniforms.uSplitHighlightSat = u.uSplitHighlightSat
+    uniforms.uSplitBalance = u.uSplitBalance
+    uniforms.uBlackAndWhite = u.uBlackAndWhite
+    uniforms.uMixR = u.uMixR
+    uniforms.uMixG = u.uMixG
+    uniforms.uMixB = u.uMixB
   }
 
   /** Regenerates and re-uploads the tone-curve LUT texture. Call this ONLY

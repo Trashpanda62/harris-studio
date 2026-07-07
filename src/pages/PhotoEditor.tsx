@@ -4,27 +4,25 @@ import { sessionStore } from '../store/storeInstance'
 import { debounce } from '../lib/debounce'
 import { DevelopRenderer } from '../lib/pixiRenderer'
 import { ToneCurveEditor } from '../components/ToneCurveEditor'
-import type { GlobalEdits, PhotoEdits } from '../store/SessionStore'
+import type { GlobalEdits, HslBandAdjustment, PhotoEdits } from '../store/SessionStore'
 import type { CurvePoint } from '../lib/toneCurve'
-import { DEFAULT_TONE_CURVE } from '../lib/toneCurve'
+import { DEFAULT_EDITS } from '../store/sessionJson'
+import type { HslBandName } from '../lib/hslBands'
+import { ColorPanel } from '../components/ColorPanel'
 
 // S4: real shader-based Light panel (PixiJS + custom GLSL develop shader —
 // see src/lib/pixiRenderer.ts + src/lib/developShader.ts for the pipeline).
 // Replaces S1's placeholder Canvas2D brightness()/contrast() renderer.
+// S5 adds the Color panel (ColorPanel component) — same renderer, extended
+// shader (see colorShader.ts).
 
-const DEFAULT_GLOBAL_EDITS: GlobalEdits = {
-  exposure: 0,
-  contrast: 0,
-  highlights: 0,
-  shadows: 0,
-  whites: 0,
-  blacks: 0,
-  toneCurve: DEFAULT_TONE_CURVE,
-}
+// Reuse the one canonical identity edit-state (sessionJson.ts) instead of
+// duplicating field-by-field defaults here.
+const DEFAULT_GLOBAL_EDITS: GlobalEdits = DEFAULT_EDITS.global
 
 /** The six Light-panel numeric sliders. Typed as an explicit union (not
  * `keyof GlobalEdits`) so it can never accidentally widen to include the
- * reserved S5/S6/S7 fields, which have no shader implementation yet. */
+ * reserved S6/S7 fields, which have no shader implementation yet. */
 type LightSliderKey = 'exposure' | 'contrast' | 'highlights' | 'shadows' | 'whites' | 'blacks'
 
 const SLIDER_CONTROLS: { key: LightSliderKey; label: string }[] = [
@@ -136,6 +134,17 @@ export function PhotoEditor() {
     debouncedSave(next)
   }
 
+  // S5 Color panel: a single "patch" applier so ColorPanel doesn't need to
+  // know about the renderer/debounce plumbing — same live-update + debounced
+  // -save pattern as handleSliderChange above.
+  const handleColorChange = (patch: Partial<GlobalEdits>) => {
+    applyEdits({ ...edits, ...patch })
+  }
+
+  const handleHslBandChange = (band: HslBandName, adjustment: HslBandAdjustment) => {
+    applyEdits({ ...edits, hsl: { ...edits.hsl, [band]: adjustment } })
+  }
+
   return (
     <div style={{ padding: 24 }}>
       <p>
@@ -179,6 +188,9 @@ export function PhotoEditor() {
           <div style={{ marginTop: 24 }}>
             <h3 style={{ fontSize: 14, marginBottom: 8 }}>Tone Curve</h3>
             <ToneCurveEditor points={edits.toneCurve} onChange={handleCurveChange} onRelease={handleCurveRelease} />
+          </div>
+          <div style={{ marginTop: 24 }}>
+            <ColorPanel edits={edits} onChange={handleColorChange} onHslBandChange={handleHslBandChange} />
           </div>
         </div>
       </div>
