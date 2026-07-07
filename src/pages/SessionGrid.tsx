@@ -359,7 +359,13 @@ export function SessionGrid() {
         <button onClick={() => setShowTrash((v) => !v)} disabled={busy}>
           {showTrash ? 'Back to Photos' : `Trash (${trashedOrder.length})`}
         </button>
-        <button onClick={handleExportSession} disabled={busy || exporting || photoOrder.length === 0} style={{ marginLeft: 'auto' }}>
+        <Link
+          to={`/session/${encodeURIComponent(sessionName)}/delivery`}
+          style={{ marginLeft: 'auto', alignSelf: 'center' }}
+        >
+          Gallery delivery settings
+        </Link>
+        <button onClick={handleExportSession} disabled={busy || exporting || photoOrder.length === 0}>
           {exporting ? 'Exporting…' : 'Export Session'}
         </button>
       </div>

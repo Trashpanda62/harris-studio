@@ -15,6 +15,7 @@
 
 import type { CurvePoint } from '../lib/toneCurve'
 import type { Preset } from './presets'
+import type { DeliverySettings } from './deliverySettings'
 
 export interface SessionSummary {
   name: string
@@ -345,6 +346,22 @@ export interface SessionStore {
    * -deleted photos are skipped entirely (never exported, matching every
    * other read path's active/trash split). `onProgress`, if provided, is
    * called after each photo finishes (1-based `done` out of `total`) so
-   * callers can render a "Exporting N/total…" indicator. */
+   * callers can render a "Exporting N/total…" indicator. Also (re)writes the
+   * session's `Cockpit-Export\delivery.json` from its saved delivery settings
+   * so the gallery config always travels with a fresh export. */
   exportSession(sessionName: string, onProgress?: (done: number, total: number) => void): Promise<void>
+
+  /** Per-gallery DELIVERY settings for a session (watermark-per-tier policy,
+   * print price list, watermark-explainer caption). Reads the session
+   * sidecar's `delivery` block, normalized against defaults — returns a full
+   * settings object (the gallery's current defaults) even for a session that
+   * has never been configured. */
+  getDeliverySettings(sessionName: string): Promise<DeliverySettings>
+
+  /** Persist DELIVERY settings into the session sidecar's `delivery` block
+   * (read-modify-write, never touches photoOrder/photos), then write the
+   * `Cockpit-Export\delivery.json` blob the gallery consumes and return its
+   * pretty-printed JSON (for a UI preview / copy). One save = both the
+   * durable sidecar record AND the ready-to-upload file. */
+  saveDeliverySettings(sessionName: string, settings: DeliverySettings): Promise<string>
 }

@@ -6,6 +6,7 @@
 // Later slices (appliedPresetName, etc.) extend this shape additively.
 
 import type { PhotoEdits } from './SessionStore'
+import type { DeliverySettings } from './deliverySettings'
 import { defaultHslBands } from '../lib/hslBands'
 import { defaultVignette } from '../lib/vignette'
 import { defaultGrain } from '../lib/noise'
@@ -34,6 +35,13 @@ export interface SessionJson {
   sourceSubfolder: 'Edits'
   photoOrder: string[]
   photos: Record<string, PhotoEntry>
+  /** Per-gallery DELIVERY settings (watermark-per-tier policy, print price
+   * list, watermark-explainer caption) — the cockpit-editable knobs the
+   * client gallery previously hardcoded. Absent = the gallery's own defaults
+   * (see defaultDeliverySettings() in deliverySettings.ts); when set, it is
+   * also serialized to `Cockpit-Export\delivery.json` for the gallery to
+   * read. Optional/additive — sessions predating this feature simply omit it. */
+  delivery?: DeliverySettings
 }
 
 export function makeDefaultSessionJson(sessionId: string, photoOrder: string[]): SessionJson {

@@ -2,6 +2,11 @@ import type { GlobalEdits, PhotoEdits, RescanResult, SessionDetail, SessionStore
 import { loadRootHandle, saveRootHandle } from './handleDb'
 import { DEFAULT_EDITS, diffRescan, makeDefaultSessionJson, reconcilePhotoOrder, type SessionJson } from './sessionJson'
 import { BUILTIN_PRESETS, type Preset } from './presets'
+import {
+  type DeliverySettings,
+  deliveryJsonString,
+  normalizeDeliverySettings,
+} from './deliverySettings'
 import { exportFilenameForIndex } from '../lib/exportFilename'
 import { bakePhotoToJpegBlob } from '../lib/exportRender'
 
@@ -13,6 +18,11 @@ const SESSION_JSON_FILE = 'session.json'
 // rule). See B3 in the plan: Drive's `edits/` folder already expects clean
 // web-size JPEGs here, dragged in manually by Steve — no Drive API needed.
 const EXPORT_SUBFOLDER = 'Cockpit-Export'
+// Per-gallery delivery config the client gallery's Code.gs reads at render
+// time. Written alongside the baked JPEGs in Cockpit-Export\ so it travels
+// into Drive with the same manual drag Steve already does. See
+// src/store/deliverySettings.ts and the harris-gallery repo's deliveryFor_().
+const DELIVERY_JSON_FILE = 'delivery.json'
 // S8: vault-wide custom-preset store — lives at <Sessions root>\.cockpit\presets.json,
 // a SIBLING of the per-session folders (NOT nested inside any one session's
 // own .cockpit\session.json), so presets are shared across every session.
@@ -616,5 +626,39 @@ export class LocalFsSessionStore implements SessionStore {
       done += 1
       onProgress?.(done, total)
     }
+    // Always ship the current gallery config with the export, so a drag of
+    // Cockpit-Export\ into Drive carries the delivery.json the gallery reads.
+    const json = await this.readOrInitSessionJson(sessionDir)
+    await this.writeDeliveryJsonFile(sessionDir, normalizeDeliverySettings(json.delivery))
+  }
+
+  async getDeliverySettings(sessionName: string): Promise<DeliverySettings> {
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const json = await this.readSessionJson(sessionDir)
+    return normalizeDeliverySettings(json?.delivery)
+  }
+
+  async saveDeliverySettings(sessionName: string, settings: DeliverySettings): Promise<string> {
+    const normalized = normalizeDeliverySettings(settings)
+    const sessionDir = await this.getSessionDirHandle(sessionName)
+    const json = await this.readOrInitSessionJson(sessionDir)
+    const updated: SessionJson = { ...json, delivery: normalized }
+    await this.writeSessionJson(sessionDir, updated)
+    return this.writeDeliveryJsonFile(sessionDir, normalized)
+  }
+
+  /** Writes `Cockpit-Export\delivery.json` (creating the folder if absent) and
+   * returns the pretty-printed JSON that was written. */
+  private async writeDeliveryJsonFile(
+    sessionDir: FileSystemDirectoryHandle,
+    settings: DeliverySettings,
+  ): Promise<string> {
+    const text = deliveryJsonString(settings)
+    const exportDir = await sessionDir.getDirectoryHandle(EXPORT_SUBFOLDER, { create: true })
+    const fileHandle = await exportDir.getFileHandle(DELIVERY_JSON_FILE, { create: true })
+    const writable = await fileHandle.createWritable()
+    await writable.write(text)
+    await writable.close()
+    return text
   }
 }

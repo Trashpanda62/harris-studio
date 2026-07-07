@@ -126,7 +126,9 @@ describe('LocalFsSessionStore.exportSession', () => {
     const sessionDir = await root.getDirectoryHandle(SESSION_NAME)
     const exportDir = await sessionDir.getDirectoryHandle('Cockpit-Export')
     const names: string[] = []
-    for await (const [name] of exportDir.entries()) names.push(name)
+    // Only the baked JPEGs — Cockpit-Export\ also holds delivery.json (the
+    // gallery config exportSession ships with the photos).
+    for await (const [name] of exportDir.entries()) if (name.endsWith('.jpg')) names.push(name)
     expect(names.sort()).toEqual(['01_IMG_001.jpg', '02_IMG_002.jpg', '03_IMG_003.jpg'])
   })
 
@@ -141,7 +143,7 @@ describe('LocalFsSessionStore.exportSession', () => {
     const sessionDir = await root.getDirectoryHandle(SESSION_NAME)
     const exportDir = await sessionDir.getDirectoryHandle('Cockpit-Export')
     const names: string[] = []
-    for await (const [name] of exportDir.entries()) names.push(name)
+    for await (const [name] of exportDir.entries()) if (name.endsWith('.jpg')) names.push(name)
     // Only 2 active photos remain (IMG_001, IMG_003) — numbered 01/02, not
     // 01/03, so the deleted photo leaves no gap in the sequence.
     expect(names.sort()).toEqual(['01_IMG_001.jpg', '02_IMG_003.jpg'])
